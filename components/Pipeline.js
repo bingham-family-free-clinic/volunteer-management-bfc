@@ -3428,7 +3428,10 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
         {entry?.loading && <span style={{ fontSize: '0.72rem', color: 'var(--muted)', fontStyle: 'italic' }}>Loading files…</span>}
         {entry?.error && (
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <span style={{ fontSize: '0.72rem', color: C.danger }}>Couldn't read the uploaded files: {entry.error}</span>
+            {/* The stored object is gone/unreadable. Show a friendly label in the
+                file-name slot (blue like a file name, but not a link) and keep
+                the raw storage error in the tooltip for debugging. */}
+            <span title={entry.error} style={{ fontSize: '0.82rem', color: C.blue, fontFamily: 'DM Sans, sans-serif' }}>Stale File Reference</span>
             <button type="button" onClick={() => handleClearBrokenFile(applicantId, item)} disabled={rowBusy}
               title="Clear the reference so you can upload a new file"
               style={{ padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: rowBusy ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: rowBusy ? 0.5 : 1 }}>
@@ -3555,9 +3558,26 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
         {entry?.loading && <span style={{ fontSize: '0.72rem', color: 'var(--muted)', fontStyle: 'italic' }}>Loading files…</span>}
         {entry?.error && (
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <span style={{ fontSize: '0.72rem', color: C.danger }}>Couldn't read the uploaded files: {entry.error}</span>
+            {/* The stored object is gone/unreadable. Show a friendly label in the
+                file-name slot (blue like a file name, but not a link) and keep
+                the raw storage error in the tooltip for debugging. */}
+            <span title={entry.error} style={{ fontSize: '0.82rem', color: C.blue, fontFamily: 'DM Sans, sans-serif' }}>Stale File Reference</span>
             <button type="button" onClick={() => handleRecentClearBrokenFile(applicantId, item)} disabled={rowBusy}
               title="Clear the reference so you can upload a new file"
+              style={{ padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: rowBusy ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: rowBusy ? 0.5 : 1 }}>
+              {recentRemovingFile?.applicantId === applicantId && recentRemovingFile?.itemKey === item.key ? 'Clearing...' : 'Remove'}
+            </button>
+          </div>
+        )}
+
+        {/* A stored path with no readable files is an empty document (older
+            clients stored an empty zip when the last file was removed) — say
+            so instead of showing a blank row. */}
+        {entry && !entry.loading && !entry.error && files.length === 0 && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '0.72rem', color: C.danger }}>Stored document is empty — no files inside.</span>
+            <button type="button" onClick={() => handleRecentClearBrokenFile(applicantId, item)} disabled={rowBusy}
+              title="Clear the empty document so a new file can be attached"
               style={{ padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: rowBusy ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: rowBusy ? 0.5 : 1 }}>
               {recentRemovingFile?.applicantId === applicantId && recentRemovingFile?.itemKey === item.key ? 'Clearing...' : 'Remove'}
             </button>
@@ -3665,7 +3685,10 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
 
         {entry?.error && (
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <span style={{ fontSize: '0.72rem', color: C.danger }}>Couldn't read the uploaded files: {entry.error}</span>
+            {/* The stored object is gone/unreadable. Show a friendly label in the
+                file-name slot (blue like a file name, but not a link) and keep
+                the raw storage error in the tooltip for debugging. */}
+            <span title={entry.error} style={{ fontSize: '0.82rem', color: C.blue, fontFamily: 'DM Sans, sans-serif' }}>Stale File Reference</span>
             <button type="button" onClick={() => handleRecentClearBrokenResume(applicantId)} disabled={busy}
               title="Clear the reference so you can upload a new file"
               style={{ padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: busy ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: busy ? 0.5 : 1 }}>
@@ -4148,7 +4171,10 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
           const cl           = recentChecklist[a.id] || {}
           const isOffloading = offloadingId === a.id
           const isExpanded   = expandedId === a.id
-          const fileCount    = ONBOARDING_FILE_DOCS.filter(i => cl[i.urlKey]).length
+          // One document per stored checklist file plus the resume, which lives
+          // on the application row rather than the checklist.
+          const docCount     = ONBOARDING_FILE_DOCS.filter(i => cl[i.urlKey]).length + (a.resume_url ? 1 : 0)
+          const docTotal     = ONBOARDING_FILE_DOCS.length + 1
 
           return (
             <div key={a.id} style={{ background: 'var(--surface)', border: `1px solid ${isExpanded ? C.blue + '55' : 'var(--border)'}`, borderRadius: '12px', overflow: 'hidden', transition: 'border-color 0.2s' }}>
@@ -4195,7 +4221,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.15rem', flexWrap: 'wrap' }}>
                       <p style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>{a.email}</p>
                       <span style={{ fontSize: '0.7rem', padding: '0.1rem 0.5rem', borderRadius: '100px', background: C.blue + '14', color: C.blue, border: `1px solid ${C.blue}33`, fontWeight: 600 }}>Active</span>
-                      <span style={{ fontSize: '0.7rem', color: 'var(--muted)', fontFamily: 'DM Mono, monospace' }}>{fileCount} / {ONBOARDING_FILE_DOCS.length} files</span>
+                      <span style={{ fontSize: '0.7rem', color: 'var(--muted)', fontFamily: 'DM Mono, monospace' }}>{docCount} / {docTotal} documents</span>
                     </div>
                   </div>
                 </div>
@@ -4205,7 +4231,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
                     onClick={() => setExpandedId(isExpanded ? null : a.id)}
                     style={{ padding: '0.35rem 0.85rem', borderRadius: '7px', fontSize: '0.75rem', fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: isExpanded ? C.blue + '20' : C.primary + '12', color: C.blue, border: `1px solid ${C.blue}44` }}
                   >
-                    {isExpanded ? '▲ Hide Files' : `▼ View Files (${fileCount})`}
+                    {isExpanded ? '▲ Hide Documents' : `▼ View Documents (${docCount})`}
                   </button>
                   <button
                     onClick={() => handleOffload(a)}
