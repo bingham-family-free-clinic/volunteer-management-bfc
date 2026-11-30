@@ -729,6 +729,57 @@ function VolunteerPageInner() {
     return () => window.removeEventListener('resize', check)
   }, [])
 
+    useEffect(() => {
+        const links = [...document.querySelectorAll('link[rel="icon"]')]
+        if (!links.length || unreadCount === 0) return
+
+        const originals = links.map(link => ({
+            link,
+            href: link.href,
+            type: link.getAttribute('type'),
+            sizes: link.getAttribute('sizes'),
+        }))
+
+        let cancelled = false
+        const image = new Image()
+        image.onload = () => {
+            if (cancelled) return
+
+            const canvas = document.createElement('canvas')
+            canvas.width = canvas.height = 192
+            const ctx = canvas.getContext('2d')
+            ctx.drawImage(image, 0, 0, 192, 192)
+
+            // White outline makes the red dot visible against the logo.
+            ctx.beginPath()
+            ctx.arc(153, 39, 31, 0, Math.PI * 2)
+            ctx.fillStyle = 'white'
+            ctx.fill()
+            ctx.beginPath()
+            ctx.arc(153, 39, 24, 0, Math.PI * 2)
+            ctx.fillStyle = '#e53935'
+            ctx.fill()
+
+            for (const { link } of originals) {
+                link.href = canvas.toDataURL('image/png')
+                link.setAttribute('type', 'image/png')
+                link.setAttribute('sizes', 'any')
+            }
+        }
+        image.src = originals[0].href
+
+        return () => {
+            cancelled = true
+            for (const { link, href, type, sizes } of originals) {
+                link.href = href
+                if (type === null) link.removeAttribute('type')
+                else link.setAttribute('type', type)
+                if (sizes === null) link.removeAttribute('sizes')
+                else link.setAttribute('sizes', sizes)
+            }
+        }
+    }, [unreadCount])
+
   // Decide whether to show the "enable notifications" banner. It shows only
   // on mobile, only once the user is logged in, and it hides itself once the
   // user has picked EITHER option — persisted in localStorage so it stays
