@@ -2394,8 +2394,9 @@ function VolunteerPageInner() {
                     // Only an in-flight upload/remove blocks the controls —
                     // "not needed" and already-approved items stay usable.
                     const disabled       = rowBusy
-                    // "Not needed" items only gray out the card's border and
-                    // title — buttons/fields keep their normal colors and stay
+                    // "Not needed" and optional items share the muted look:
+                    // neutral border, plain surface and a light gray title.
+                    // Buttons/fields keep their normal colors and stay
                     // interactive. Only in-flight work dims the controls.
                     const dimmed         = rowBusy
                     // The TB expiration date remains editable after approval and
@@ -2403,9 +2404,12 @@ function VolunteerPageInner() {
                     // Changing it clears that approval for admin review.
                     const dateDisabled   = rowBusy
                     const blueCard       = hasFile || approved
+                    // Optional and "not needed" cards share the muted look:
+                    // neutral border, plain surface and a light gray title.
+                    const mutedCard      = (notNeeded || isOptional) && !blueCard
                     const buttonLabel    = uploading
                       ? 'Uploading...'
-                      : hasFile ? 'Change File' : 'Attach File'
+                      : '+ Attach File'
                     const tbDateValue    = tbExpDraft && tbExpDraft !== 'N/A' && tbExpDraft !== 'expired'
                       ? tbExpDraft
                       : ''
@@ -2416,18 +2420,18 @@ function VolunteerPageInner() {
                         style={{
                           padding: '0.85rem 1rem',
                           borderRadius: '10px',
-                          border: `1px solid ${blueCard ? '#0369a155' : notNeeded ? 'var(--border)' : '#9ca3af'}`,
+                          border: `1px solid ${blueCard ? '#0369a155' : mutedCard ? '#e5e7eb' : '#9ca3af'}`,
                           background: blueCard ? '#0369a108' : 'var(--surface)',
                           transition: 'all 0.15s',
                         }}
                       >
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                          <span style={{ fontSize: '0.9rem', fontWeight: blueCard ? 600 : 500, color: notNeeded && !blueCard ? 'var(--muted)' : 'var(--text)' }}>
+                          <span style={{ fontSize: '0.9rem', fontWeight: blueCard ? 600 : 500, color: mutedCard ? '#b0b7bf' : 'var(--text)' }}>
                             {item.label}
                             {isRequired && <span style={{ color: '#0369a1', fontWeight: 700 }}> *</span>}
                           </span>
                           {isOptional && (
-                            <span style={{ padding: '0.12rem 0.45rem', borderRadius: '999px', fontSize: '0.62rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.02em', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }}>
+                            <span style={{ padding: '0.12rem 0.45rem', borderRadius: '999px', fontSize: '0.62rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.02em', background: 'var(--surface)', color: '#9ca3af', border: '1px solid #e5e7eb' }}>
                               Optional
                             </span>
                           )}
@@ -2437,7 +2441,7 @@ function VolunteerPageInner() {
                             </span>
                           )}
                           {!locked && notNeeded && (
-                            <span style={{ padding: '0.12rem 0.45rem', borderRadius: '999px', fontSize: '0.62rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.02em', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }}>
+                            <span style={{ padding: '0.12rem 0.45rem', borderRadius: '999px', fontSize: '0.62rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.02em', background: 'var(--surface)', color: '#9ca3af', border: '1px solid #e5e7eb' }}>
                               Not needed for your position
                             </span>
                           )}

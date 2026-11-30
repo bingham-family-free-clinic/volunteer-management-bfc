@@ -4547,7 +4547,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
                         <div style={{ padding: '0.3rem 0.75rem', borderRadius: '100px', background: C.blue + '10', border: `1px solid ${C.blue}35`, fontSize: '0.78rem' }}><span style={{ color: 'var(--muted)', fontWeight: 500 }}>Password: </span><span style={{ fontFamily: 'DM Mono, monospace', color: C.blue, fontWeight: 600 }}>BFC2025!</span></div>
                       )}
                     </div>
-                    <p style={{ fontSize: '0.8rem', color: C.light, fontWeight: 500, marginTop: '0.6rem' }}>✓ Moving to Waitlist will sync this info to their volunteer profile before joining the waitlist.</p>
+                    <p style={{ fontSize: '0.8rem', color: C.light, fontWeight: 500, marginTop: '0.6rem' }}>✓ Moving to Waitlist will sync this info to their volunteer profile.</p>
                   </div>
                 )}
               </div>
