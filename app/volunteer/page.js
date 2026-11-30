@@ -1602,7 +1602,7 @@ function VolunteerPageInner() {
 
   // Direct Messages card data
   const directUnreadCount = homeDirect.threads.filter(t => t.unread).length
-  const directPreview = homeDirect.threads.slice(0, 2)
+  const directPreview = homeDirect.threads.filter(t => t.unread).slice(0, 2)
 
   // "Nov 17 at 9:15 AM" / "Yesterday" / "Today at 9:15 AM" (Mountain time)
   function formatHomeMessageDate(ts) {
@@ -1919,7 +1919,7 @@ function VolunteerPageInner() {
                     icon: icons.messages,
                     label: 'Messages',
                     badge: unreadCount > 0 && (
-                      <span style={pill('var(--accent)', '#fff')}>{unreadCount} Unread</span>
+                      <span aria-label="Unread messages" style={{ width: '10px', height: '10px', borderRadius: '50%', background: '#2563eb', flexShrink: 0, marginTop: '0.1rem' }} />
                     ),
                     onClick: () => handleTabChange('messages'),
                   })}
@@ -1942,7 +1942,7 @@ function VolunteerPageInner() {
                 </div>
 
                 {directPreview.length === 0 ? (
-                  <p style={{ fontSize: '0.85rem', color: 'var(--muted)', padding: '0.25rem 0 0.75rem' }}>No direct messages yet.</p>
+                  <p style={{ fontSize: '0.85rem', color: 'var(--muted)', padding: '0.25rem 0 0.75rem' }}>No new direct messages.</p>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
                     {directPreview.map(t => (
