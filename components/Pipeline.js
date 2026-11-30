@@ -224,6 +224,12 @@ async function writeChecklistZip(supabase, bucket, applicantId, itemKey, files) 
 }
 const TOTAL_STEPS = 3
 
+// Storage bucket holding applicant resumes. A resume is a single file for
+// most applications, but the Recently Added panel can attach more than one —
+// those are stored as a zip, with volunteer_applications.resume_url pointing
+// at it, exactly like the other onboarding documents.
+const RESUME_BUCKET = 'resumes'
+
 // ─── Preparedness scoring ─────────────────────────────────────────────────────
 // Hard-coded 100-pt "preparedness" score for each of the six scored roles,
 // computed from the volunteer application. Only roles the applicant listed in
@@ -1576,6 +1582,8 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
   const [recentPhotoUploading, setRecentPhotoUploading] = useState(null) // applicantId currently uploading
   const [recentFiles,        setRecentFiles]        = useState({})   // { [applicantId]: { [itemKey]: { path, files, loading?, error? } } }
   const [recentRemovingFile, setRecentRemovingFile] = useState(null) // { applicantId, itemKey, name } | null
+  const [recentResume,       setRecentResume]       = useState({})   // { [applicantId]: { path, files, loading?, error? } }
+  const [recentResumeBusy,   setRecentResumeBusy]   = useState(null) // applicantId currently uploading/removing
 
   // Onboarding form
   const EMPTY_FORM = {
@@ -1726,6 +1734,44 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
         })
     }
   }, [expandedId, recentPathsKey, recentChecklist])
+
+  // The resume is stored the same way as the other documents — a zip in the
+  // "resumes" bucket that resume_url points at — so the same read helper
+  // lists it. Older applications still have a single file there (a non-zip
+  // path), which the helper returns as a one-file list.
+  const recentResumePath = expandedId
+    ? (completed.find(a => a.id === expandedId)?.resume_url || null)
+    : null
+  useEffect(() => {
+    if (!expandedId) return
+    const cached = recentResume[expandedId]
+    const path   = recentResumePath
+
+    if (!path) {
+      if (cached) setRecentResume(prev => {
+        const next = { ...prev }
+        delete next[expandedId]
+        return next
+      })
+      return
+    }
+    if (cached?.path === path) return
+
+    setRecentResume(prev => ({ ...prev, [expandedId]: { path, files: [], loading: true } }))
+    readStoredFiles(supabase, RESUME_BUCKET, path, false, false)
+      .then(files => setRecentResume(prev => {
+        if (prev[expandedId]?.path !== path) return prev
+        return { ...prev, [expandedId]: { path, files: files.map(({ name, source }) => ({ name, source })) } }
+      }))
+      .catch(async e => {
+        console.error('Could not read resume files:', e)
+        const detail = await describeStorageError(e)
+        setRecentResume(prev => {
+          if (prev[expandedId]?.path !== path) return prev
+          return { ...prev, [expandedId]: { path, files: [], error: detail } }
+        })
+      })
+  }, [expandedId, recentResumePath])
 
   // Lookups for the Applied-stage "Staffing Need" badge — recomputed only
   // when the underlying clinic schedule / waitlist rows change.
@@ -2512,6 +2558,13 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     await openStoredFile(item, recentChecklist[applicantId]?.[item.urlKey], fileName)
   }
 
+  // Opens one file from the applicant's resume. The resume lives in the
+  // "resumes" bucket under volunteer_applications.resume_url.
+  async function openRecentResume(applicantId, fileName) {
+    const applicant = completed.find(a => a.id === applicantId)
+    await openStoredFile({ bucket: RESUME_BUCKET }, applicant?.resume_url, fileName)
+  }
+
   // ─── Recently Added: per-item file upload ─────────────────────────────────
 
   // Adds the picked files to whatever is already on the item, the same way the
@@ -2615,6 +2668,157 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     }
   }
 
+  // ─── Recently Added: resume files ──────────────────────────────────────────
+
+  // The resume is stored the same way as the other documents: a zip in the
+  // "resumes" bucket that volunteer_applications.resume_url points at. Older
+  // applications have a single file there instead, which readStoredFiles
+  // returns as a one-file list — so both shapes are handled by the same code.
+
+  // Re-reads the applicant's current resume path so a resume attached from
+  // elsewhere (e.g. the application form) isn't overwritten by a stale copy.
+  async function getFreshResumePath(applicantId) {
+    const { data, error } = await supabase.from('volunteer_applications')
+      .select('resume_url')
+      .eq('id', applicantId)
+      .maybeSingle()
+    if (error) throw error
+    return data?.resume_url ?? null
+  }
+
+  // Writes the resume's full file list as a new zip and points resume_url at
+  // it, then deletes the object it replaces. An empty list clears the reference.
+  async function commitRecentResume(applicantId, oldPath, files) {
+    let newPath = null
+
+    if (files.length > 0) {
+      newPath = await writeChecklistZip(supabase, RESUME_BUCKET, applicantId, 'resume', files)
+
+      const { error } = await supabase.from('volunteer_applications')
+        .update({ resume_url: newPath })
+        .eq('id', applicantId)
+      if (error) {
+        await supabase.storage.from(RESUME_BUCKET).remove([newPath])  // don't leave the new zip orphaned
+        throw error
+      }
+    } else {
+      const { error } = await supabase.from('volunteer_applications')
+        .update({ resume_url: null })
+        .eq('id', applicantId)
+      if (error) throw error
+    }
+
+    // The old object is superseded; delete it so replaced/removed resumes
+    // don't pile up.
+    if (oldPath && oldPath !== newPath) {
+      const { error: delErr } = await supabase.storage.from(RESUME_BUCKET).remove([oldPath])
+      if (delErr) console.warn('Could not delete old resume file:', delErr)
+    }
+
+    setCompleted(prev => prev.map(a => (a.id === applicantId ? { ...a, resume_url: newPath } : a)))
+    setRecentResume(prev => {
+      const next = { ...prev }
+      if (newPath) next[applicantId] = { path: newPath, files: files.map(({ name, source }) => ({ name, source })) }
+      else delete next[applicantId]
+      return next
+    })
+  }
+
+  // Adds the picked files to whatever resumes are already on file.
+  async function handleRecentResumeUpload(applicantId, filesArr) {
+    if (!filesArr.length) return
+
+    const tooBig = filesArr.find(file => file.size > MAX_FILE_SIZE)
+    if (tooBig) { msg(`${tooBig.name} is larger than 5 MB`, 'error'); return }
+
+    setRecentResumeBusy(applicantId)
+
+    try {
+      const oldPath = await getFreshResumePath(applicantId)
+      const existing = oldPath ? await readStoredFiles(supabase, RESUME_BUCKET, oldPath, false, true) : []
+
+      const taken = new Set(existing.map(f => f.name))
+      const added = filesArr.map(file => {
+        const name = uniqueFileName(file.name, taken)
+        taken.add(name)
+        return { name, data: file, source: 'admin' }
+      })
+
+      await commitRecentResume(applicantId, oldPath, [...existing, ...added])
+      msg(added.length === 1 ? `Resume: ${added[0].name} uploaded` : `Resume: ${added.length} files uploaded`)
+    } catch (e) {
+      msg(await describeStorageError(e, 'Upload failed'), 'error')
+    } finally {
+      setRecentResumeBusy(null)
+    }
+  }
+
+  // Removes one resume file (rebuilds the zip without it).
+  async function handleRecentResumeRemove(applicantId, fileName) {
+    const ok = await confirmAction({
+      label: 'Remove this file?',
+      confirmText: 'Yes',
+      cancelText: 'No',
+      danger: true,
+    })
+    if (!ok) return
+
+    setRecentResumeBusy(applicantId)
+
+    try {
+      const oldPath = await getFreshResumePath(applicantId)
+      const existing  = oldPath ? await readStoredFiles(supabase, RESUME_BUCKET, oldPath, false, true) : []
+      const remaining = existing.filter(f => f.name !== fileName)
+
+      if (remaining.length === existing.length) {
+        msg('That file is no longer on record', 'error')
+        return
+      }
+
+      await commitRecentResume(applicantId, oldPath, remaining)
+      msg(`${fileName} removed`)
+    } catch (e) {
+      msg(await describeStorageError(e, 'Remove failed'), 'error')
+    } finally {
+      setRecentResumeBusy(null)
+    }
+  }
+
+  // The resume points at an object that is no longer in Storage, so there is
+  // nothing to list, open, or merge into. Drop just the DB reference so the
+  // row isn't stuck. Storage is deliberately left alone: "Object not found" is
+  // also what a permissions failure looks like, so deleting here could destroy
+  // a file this session merely can't see.
+  async function handleRecentClearBrokenResume(applicantId) {
+    const ok = await confirmAction({
+      label: 'Missing file. Delete the reference?',
+      confirmText: 'Yes',
+      cancelText: 'No',
+      danger: false,
+    })
+    if (!ok) return
+
+    setRecentResumeBusy(applicantId)
+    try {
+      const { error } = await supabase.from('volunteer_applications')
+        .update({ resume_url: null })
+        .eq('id', applicantId)
+      if (error) throw error
+
+      setCompleted(prev => prev.map(a => (a.id === applicantId ? { ...a, resume_url: null } : a)))
+      setRecentResume(prev => {
+        const next = { ...prev }
+        delete next[applicantId]
+        return next
+      })
+      msg('Resume cleared — you can upload a new file')
+    } catch (e) {
+      msg(await describeStorageError(e, 'Could not clear the file'), 'error')
+    } finally {
+      setRecentResumeBusy(null)
+    }
+  }
+
   async function handleRecentPhotoUpload(applicantId, file) {
     if (!file) return
     setRecentPhotoUploading(applicantId)
@@ -2643,7 +2847,23 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
 
   async function openResume(resumeUrl) {
     if (!resumeUrl) return
-    const { data, error } = await supabase.storage.from('resumes').createSignedUrl(resumeUrl, 60)
+
+    // A resume is normally a single file, but the Recently Added panel can
+    // attach more than one — those are stored as a zip. Open the first file
+    // inside the archive so this button still opens the resume itself.
+    if (/\.zip$/i.test(resumeUrl)) {
+      try {
+        const files = await readStoredFiles(supabase, RESUME_BUCKET, resumeUrl, false, false)
+        if (files.length > 0) {
+          await openStoredFile({ bucket: RESUME_BUCKET }, resumeUrl, files[0].name)
+          return
+        }
+      } catch (e) {
+        console.error('Could not read resume archive:', e)
+      }
+    }
+
+    const { data, error } = await supabase.storage.from(RESUME_BUCKET).createSignedUrl(resumeUrl, 60)
     if (error) { msg('Could not load resume', 'error'); return }
     window.open(data.signedUrl, '_blank')
   }
@@ -2706,12 +2926,30 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
       const fileEntries = []
 
       if (applicant.resume_url) {
-        const { data: rData, error: rErr } = await supabase.storage.from('resumes').createSignedUrl(applicant.resume_url, 300)
-        if (!rErr && rData?.signedUrl) {
-          const ext = applicant.resume_url.split('.').pop()
-          fileEntries.push({ label: 'Resume', url: rData.signedUrl, filename: `resume.${ext}`, bucket: 'resumes', path: applicant.resume_url })
-        } else if (rErr) {
-          console.warn('Could not sign resume URL:', rErr.message)
+        // The resume is a zip when more than one file was attached, so the
+        // individual files inside it are what should end up in the download —
+        // not the archive itself. Older applications have a single file there
+        // (a non-zip path), which reads back as a one-file list.
+        try {
+          const resumeFiles = await readStoredFiles(supabase, RESUME_BUCKET, applicant.resume_url, false, true)
+          const { data: rData, error: rErr } = await supabase.storage.from(RESUME_BUCKET).createSignedUrl(applicant.resume_url, 300)
+          if (!rErr && rData?.signedUrl) {
+            for (const rf of resumeFiles) {
+              fileEntries.push({
+                label:     `Resume (${rf.name})`,
+                url:       rData.signedUrl,
+                filename:  rf.name,
+                bucket:    RESUME_BUCKET,
+                path:      applicant.resume_url,
+                blob:      rf.data,          // the file's own bytes, not the archive
+                isResume:  true,
+              })
+            }
+          } else {
+            console.warn('Could not sign resume URL:', rErr?.message)
+          }
+        } catch (e) {
+          console.warn('Could not read resume files:', e)
         }
       }
 
@@ -2745,9 +2983,14 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
           const folder = zip.folder(applicant.full_name.replace(/\s+/g, '_'))
           for (const entry of fileEntries) {
             try {
-              const res = await fetch(entry.url)
-              if (!res.ok) throw new Error(`HTTP ${res.status}`)
-              folder.file(entry.filename, await res.blob())
+              if (entry.blob) {
+                // The bytes were already extracted (a file inside a zipped resume).
+                folder.file(entry.filename, entry.blob)
+              } else {
+                const res = await fetch(entry.url)
+                if (!res.ok) throw new Error(`HTTP ${res.status}`)
+                folder.file(entry.filename, await res.blob())
+              }
               downloaded.push(entry)
             } catch (e) {
               console.warn(`Could not fetch ${entry.label}:`, e)
@@ -2766,9 +3009,16 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
           // verify these actually saved (browser download, not a fetch), so
           // we assume success, same as the app's prior behavior.
           for (const entry of fileEntries) {
-            const link = document.createElement('a')
-            link.href = entry.url; link.download = entry.filename; link.target = '_blank'
-            document.body.appendChild(link); link.click(); document.body.removeChild(link)
+            if (entry.blob) {
+              const link = document.createElement('a')
+              link.href = URL.createObjectURL(entry.blob); link.download = entry.filename
+              document.body.appendChild(link); link.click(); document.body.removeChild(link)
+              setTimeout(() => URL.revokeObjectURL(link.href), 10000)
+            } else {
+              const link = document.createElement('a')
+              link.href = entry.url; link.download = entry.filename; link.target = '_blank'
+              document.body.appendChild(link); link.click(); document.body.removeChild(link)
+            }
             await new Promise(r => setTimeout(r, 400))
             downloaded.push(entry)
           }
@@ -2777,20 +3027,23 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
 
       // Delete only the files that were actually downloaded, grouped by
       // bucket since storage.remove() takes a list of paths per bucket.
+      // Several entries can share one path (each file inside a zipped resume
+      // points at the same archive), so the paths are de-duplicated.
       const failedDeletes = []
       const byBucket = downloaded.reduce((acc, e) => {
         (acc[e.bucket] ||= []).push(e)
         return acc
       }, {})
       for (const [bucket, entries] of Object.entries(byBucket)) {
-        const { error: delErr } = await supabase.storage.from(bucket).remove(entries.map(e => e.path))
+        const paths = Array.from(new Set(entries.map(e => e.path)))
+        const { error: delErr } = await supabase.storage.from(bucket).remove(paths)
         if (delErr) { failedDeletes.push(...entries.map(e => e.label)); console.warn(`Could not delete from ${bucket}:`, delErr) }
       }
 
       // Clear DB references to whatever was actually deleted, so nothing in
       // the app still points at a file that no longer exists in Storage.
       const successfullyDeleted = downloaded.filter(e => !failedDeletes.includes(e.label))
-      const resumeDeleted = successfullyDeleted.some(e => e.bucket === 'resumes')
+      const resumeDeleted = successfullyDeleted.some(e => e.bucket === RESUME_BUCKET)
       const checklistClears = successfullyDeleted.filter(e => e.urlKey)
 
       if (resumeDeleted) {
@@ -3383,6 +3636,69 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     )
   }
 
+  // The resume on the Recently Added panel works exactly like the other
+  // document rows: every file on its own line as a blue underlined link, a
+  // Remove button per file, and an "+ Attach File" button. The attach button
+  // is only shown when there's nothing to list yet.
+  function RecentResumeRow({ applicantId }) {
+    const ref = useRef(null)
+
+    const entry = recentResume[applicantId]
+    const files = entry?.files || []
+    const busy  = recentResumeBusy === applicantId
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginTop: '0.4rem' }}>
+        <input ref={ref}
+               type="file"
+               multiple
+               accept=".pdf,.doc,.docx,.txt,.rtf,image/*"
+               style={{ display: 'none' }}
+               onChange={e => {
+                 const picked = Array.from(e.target.files || [])
+                 if (picked.length > 0) handleRecentResumeUpload(applicantId, picked)
+                 e.target.value = ''
+               }}
+        />
+
+        {entry?.loading && <span style={{ fontSize: '0.72rem', color: 'var(--muted)', fontStyle: 'italic' }}>Loading files…</span>}
+
+        {entry?.error && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '0.72rem', color: C.danger }}>Couldn't read the uploaded files: {entry.error}</span>
+            <button type="button" onClick={() => handleRecentClearBrokenResume(applicantId)} disabled={busy}
+              title="Clear the reference so you can upload a new file"
+              style={{ padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: busy ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: busy ? 0.5 : 1 }}>
+              {busy ? 'Clearing...' : 'Remove'}
+            </button>
+          </div>
+        )}
+
+        {files.map(f => (
+          <div key={f.name} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <button type="button" onClick={() => openRecentResume(applicantId, f.name)} title="Open file"
+              style={{ background: 'none', border: 'none', padding: 0, color: C.blue, textDecoration: 'underline', cursor: 'pointer', fontSize: '0.82rem', fontFamily: 'DM Sans, sans-serif', textAlign: 'left', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {f.name}
+            </button>
+            <button type="button" onClick={() => handleRecentResumeRemove(applicantId, f.name)} disabled={busy}
+              style={{ flexShrink: 0, padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: busy ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: busy ? 0.5 : 1 }}>
+              {busy ? 'Removing...' : 'Remove'}
+            </button>
+          </div>
+        ))}
+
+        {files.length === 0 && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <button type="button" onClick={() => ref.current?.click()} disabled={busy}
+              style={{ padding: '0.2rem 0.65rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 600, cursor: busy ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: busy ? 0.5 : 1 }}>
+              {busy ? 'Uploading...' : '+ Attach File'}
+            </button>
+          </div>
+        )}
+      </div>
+    )
+  }
+
   // ─── Validity ─────────────────────────────────────────────────────────────
 
   function getMissingAffiliationRequirements() {
@@ -3919,18 +4235,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
                           <span style={{ fontSize: '0.7rem', color: 'var(--muted)', fontWeight: 400, marginLeft: '0.35rem' }}>(submitted with application)</span>
                         </span>
                       </div>
-                      {a.resume_url ? (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.4rem' }}>
-                          <button type="button" onClick={() => openResume(a.resume_url)} title="Open file"
-                            style={{ background: 'none', border: 'none', padding: 0, color: C.blue, textDecoration: 'underline', cursor: 'pointer', fontSize: '0.82rem', fontFamily: 'DM Sans, sans-serif', textAlign: 'left', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {a.resume_url.split('/').pop()}
-                          </button>
-                        </div>
-                      ) : (
-                        <div style={{ marginTop: '0.4rem' }}>
-                          <span style={{ fontSize: '0.72rem', color: 'var(--muted)', fontStyle: 'italic' }}>None submitted</span>
-                        </div>
-                      )}
+                      <RecentResumeRow applicantId={a.id} />
                     </div>
 
                     {ONBOARDING_FILE_DOCS.map(item => {

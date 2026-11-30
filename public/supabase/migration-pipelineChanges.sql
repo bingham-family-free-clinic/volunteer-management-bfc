@@ -19,6 +19,9 @@
 --    checklist state.
 -- 4. Adds storage policies for the seven volunteer-facing onboarding buckets,
 --    scoped to the applicant's own folder (<application id>/...).
+-- 5. Grants admins full access to the "resumes" bucket, so the Recently Added
+--    panel can attach additional resume files (stored as a zip alongside the
+--    other documents) and list/open the files inside it.
 
 -- ─── 1. Uploader tracking ────────────────────────────────────────────────────
 alter table public.onboarding_checklists
@@ -521,6 +524,51 @@ begin
           'onboarding-confidentiality',
           'onboarding-parking-passes'
         ])
+        and exists (
+          select 1
+            from public.profiles p
+           where p.id = auth.uid()
+             and p.role = 'admin'
+        )
+      );
+  end if;
+end
+$$;
+
+-- ─── 8b. Admin access to the resumes bucket ─────────────────────────────────
+-- The Recently Added panel treats the resume like every other document: the
+-- admin can attach additional resume files, which are stored as a zip in the
+-- "resumes" bucket under <application id>/resume-<timestamp>.zip, with
+-- volunteer_applications.resume_url pointing at it. Listing the files inside
+-- the archive needs SELECT on storage.objects, and attaching/replacing needs
+-- INSERT/UPDATE/DELETE.
+--
+-- Safe to re-run: the policy is only created when it is missing, and it is
+-- additive — it never replaces an existing policy.
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_policies
+     where schemaname = 'storage'
+       and tablename = 'objects'
+       and policyname = 'Admins can manage resumes'
+  ) then
+    create policy "Admins can manage resumes"
+      on storage.objects
+      for all
+      to authenticated
+      using (
+        bucket_id = 'resumes'
+        and exists (
+          select 1
+            from public.profiles p
+           where p.id = auth.uid()
+             and p.role = 'admin'
+        )
+      )
+      with check (
+        bucket_id = 'resumes'
         and exists (
           select 1
             from public.profiles p
