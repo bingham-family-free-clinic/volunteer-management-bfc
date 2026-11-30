@@ -2420,18 +2420,18 @@ function VolunteerPageInner() {
                         style={{
                           padding: '0.85rem 1rem',
                           borderRadius: '10px',
-                          border: `1px solid ${blueCard ? '#0369a155' : mutedCard ? '#e5e7eb' : '#9ca3af'}`,
+                          border: `1px solid ${blueCard ? '#0369a155' : mutedCard ? '#d4d8df' : '#9ca3af'}`,
                           background: blueCard ? '#0369a108' : 'var(--surface)',
                           transition: 'all 0.15s',
                         }}
                       >
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                          <span style={{ fontSize: '0.9rem', fontWeight: blueCard ? 600 : 500, color: mutedCard ? '#b0b7bf' : 'var(--text)' }}>
+                          <span style={{ fontSize: '0.9rem', fontWeight: blueCard ? 600 : 500, color: mutedCard ? '#858c95' : 'var(--text)' }}>
                             {item.label}
                             {isRequired && <span style={{ color: '#0369a1', fontWeight: 700 }}> *</span>}
                           </span>
                           {isOptional && (
-                            <span style={{ padding: '0.12rem 0.45rem', borderRadius: '999px', fontSize: '0.62rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.02em', background: 'var(--surface)', color: '#9ca3af', border: '1px solid #e5e7eb' }}>
+                            <span style={{ padding: '0.12rem 0.45rem', borderRadius: '999px', fontSize: '0.62rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.02em', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }}>
                               Optional
                             </span>
                           )}
@@ -2441,7 +2441,7 @@ function VolunteerPageInner() {
                             </span>
                           )}
                           {!locked && notNeeded && (
-                            <span style={{ padding: '0.12rem 0.45rem', borderRadius: '999px', fontSize: '0.62rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.02em', background: 'var(--surface)', color: '#9ca3af', border: '1px solid #e5e7eb' }}>
+                            <span style={{ padding: '0.12rem 0.45rem', borderRadius: '999px', fontSize: '0.62rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.02em', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }}>
                               Not needed for your position
                             </span>
                           )}
