@@ -1758,7 +1758,10 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     if (cached?.path === path) return
 
     setRecentResume(prev => ({ ...prev, [expandedId]: { path, files: [], loading: true } }))
-    readStoredFiles(supabase, RESUME_BUCKET, path, false, false)
+    // The applicant submitted the resume with the application, so entries with
+    // no uploader comment are volunteer files; files attached by an admin carry
+    // an explicit 'admin' comment (see handleRecentResumeUpload).
+    readStoredFiles(supabase, RESUME_BUCKET, path, true, false)
       .then(files => setRecentResume(prev => {
         if (prev[expandedId]?.path !== path) return prev
         return { ...prev, [expandedId]: { path, files: files.map(({ name, source }) => ({ name, source })) } }
@@ -3403,8 +3406,104 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     return <span style={{ fontSize: '0.7rem', color: C.light, fontWeight: 600 }}>✓ saved</span>
   }
 
-  function FileRow({ item, applicantId }) {
+  // Shared body for the document rows (onboarding checklist, Recently Added
+  // documents, Recently Added resume). The parent owns the state (which files
+  // are loaded, which item is busy) and passes the per-row callbacks; this
+  // component owns the hidden picker and the shared loading / stale / empty /
+  // file-list UI so those behaviours cannot drift between rows.
+  function AttachmentList({
+    accept,
+    entry,
+    files,
+    busy,
+    uploading,
+    removingName,      // file name being removed, true for "any file", or null
+    clearing,          // a clear/reference removal is in flight for the row
+    onOpen,
+    onRemoveFile,
+    onClearStale,
+    onAttach,
+    footer = null,
+    emptyLabel = 'Stored document is empty — no files inside.',
+  }) {
     const ref = useRef(null)
+
+    const smallBtn = disabled => ({ padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: disabled ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: disabled ? 0.5 : 1 })
+    const attachBtn = disabled => ({ padding: '0.2rem 0.65rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 600, cursor: disabled ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: disabled ? 0.5 : 1 })
+    const linkStyle = { background: 'none', border: 'none', padding: 0, color: C.blue, textDecoration: 'underline', cursor: 'pointer', fontSize: '0.82rem', fontFamily: 'DM Sans, sans-serif', textAlign: 'left', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
+    const pillStyle = { padding: '0.12rem 0.45rem', borderRadius: '999px', fontSize: '0.62rem', fontWeight: 700, letterSpacing: '0.02em', textTransform: 'uppercase', background: C.blue + '14', color: C.blue, border: `1px solid ${C.blue}44`, whiteSpace: 'nowrap', flexShrink: 0 }
+    const staleRow = { display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginTop: '0.4rem' }}>
+        <input ref={ref}
+               type="file"
+               multiple
+               accept={accept}
+               style={{ display: 'none' }}
+               onChange={e => {
+                 const picked = Array.from(e.target.files || [])
+                 if (picked.length > 0) onAttach(picked)
+                 e.target.value = ''
+               }}
+        />
+
+        {entry?.loading && <span style={{ fontSize: '0.72rem', color: 'var(--muted)', fontStyle: 'italic' }}>Loading files…</span>}
+
+        {entry?.error && (
+          <div style={staleRow}>
+            {/* The stored object is gone/unreadable. Show a friendly label in the
+                file-name slot (blue like a file name, but not a link) and keep
+                the raw storage error in the tooltip for debugging. */}
+            <span title={entry.error} style={{ fontSize: '0.82rem', color: C.blue, fontFamily: 'DM Sans, sans-serif' }}>Stale File Reference</span>
+            <button type="button" onClick={onClearStale} disabled={busy}
+              title="Clear the reference so you can upload a new file"
+              style={smallBtn(busy)}>
+              {clearing ? 'Clearing...' : 'Remove'}
+            </button>
+          </div>
+        )}
+
+        {/* A stored path with no readable files is an empty document (older
+            clients stored an empty zip when the last file was removed) — say
+            so instead of showing a blank row. */}
+        {entry && !entry.loading && !entry.error && files.length === 0 && (
+          <div style={staleRow}>
+            <span style={{ fontSize: '0.72rem', color: C.danger }}>{emptyLabel}</span>
+            <button type="button" onClick={onClearStale} disabled={busy}
+              title="Clear the empty document so a new file can be attached"
+              style={smallBtn(busy)}>
+              {clearing ? 'Clearing...' : 'Remove'}
+            </button>
+          </div>
+        )}
+
+        {files.map(f => {
+          const removing = removingName === true || removingName === f.name
+          return (
+            <div key={f.name} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <button type="button" onClick={() => onOpen(f.name)} title="Open file" style={linkStyle}>
+                {f.name}
+              </button>
+              <button type="button" onClick={() => onRemoveFile(f.name)} disabled={busy} style={{ ...smallBtn(busy), flexShrink: 0 }}>
+                {removing ? 'Removing...' : 'Remove'}
+              </button>
+              {f.source === 'volunteer' && <span style={pillStyle}>volunteer upload</span>}
+            </div>
+          )
+        })}
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <button type="button" onClick={() => ref.current?.click()} disabled={busy} style={attachBtn(busy)}>
+            {uploading ? 'Uploading...' : '+ Attach File'}
+          </button>
+          {footer}
+        </div>
+      </div>
+    )
+  }
+
+  function FileRow({ item, applicantId }) {
     if (!item.bucket || !item.urlKey) return null
 
     const entry   = checklistFiles[item.key]
@@ -3412,74 +3511,33 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     const rowBusy = uploadingKey === item.key || removingFile?.itemKey === item.key
 
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginTop: '0.4rem' }}>
-        <input ref={ref}
-               type="file"
-               multiple
-               accept=".pdf,.jpg,.jpeg,.png,.webp,image/*"
-               style={{ display: 'none' }}
-               onChange={e => {
-                 const picked = Array.from(e.target.files || [])
-                 if (picked.length > 0) handleFileUpload(applicantId, item, picked)
-                 e.target.value = ''
-               }}
-        />
-
-        {entry?.loading && <span style={{ fontSize: '0.72rem', color: 'var(--muted)', fontStyle: 'italic' }}>Loading files…</span>}
-        {entry?.error && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-            {/* The stored object is gone/unreadable. Show a friendly label in the
-                file-name slot (blue like a file name, but not a link) and keep
-                the raw storage error in the tooltip for debugging. */}
-            <span title={entry.error} style={{ fontSize: '0.82rem', color: C.blue, fontFamily: 'DM Sans, sans-serif' }}>Stale File Reference</span>
-            <button type="button" onClick={() => handleClearBrokenFile(applicantId, item)} disabled={rowBusy}
-              title="Clear the reference so you can upload a new file"
-              style={{ padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: rowBusy ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: rowBusy ? 0.5 : 1 }}>
-              {removingFile?.itemKey === item.key ? 'Clearing...' : 'Remove'}
-            </button>
-          </div>
+      <AttachmentList
+        accept=".pdf,.jpg,.jpeg,.png,.webp,image/*"
+        entry={entry}
+        files={files}
+        busy={rowBusy}
+        uploading={uploadingKey === item.key}
+        removingName={removingFile?.itemKey === item.key ? (removingFile?.name || true) : null}
+        clearing={removingFile?.itemKey === item.key}
+        onOpen={name => openChecklistFile(item, name)}
+        onRemoveFile={name => handleRemoveFile(applicantId, item, name)}
+        onClearStale={() => handleClearBrokenFile(applicantId, item)}
+        onAttach={picked => handleFileUpload(applicantId, item, picked)}
+        footer={item.key === 'tb_test' && (
+          <>
+            <span style={{ fontSize: '0.67rem', color: 'var(--muted)', fontFamily: 'DM Sans, sans-serif' }}>Expiration Date:</span>
+            <input
+              type="date"
+              value={onboardForm.tb_exp && onboardForm.tb_exp !== 'N/A' && onboardForm.tb_exp !== 'expired' ? onboardForm.tb_exp : ''}
+              onChange={e => setOnboardForm(f => ({ ...f, tb_exp: e.target.value }))}
+              onBlur={e => saveOnboardProgress(applicantId, { onboard_affil_data: buildAffilData() })}
+              onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }}
+              title="Expiration Date"
+              style={{ width: '140px', padding: '0.25rem 0.55rem', borderRadius: '6px', fontSize: '0.75rem', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--text)', outline: 'none', boxSizing: 'border-box' }}
+            />
+          </>
         )}
-
-        {files.map(f => {
-          const removing = removingFile?.itemKey === item.key && removingFile?.name === f.name
-          return (
-            <div key={f.name} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              <button type="button" onClick={() => openChecklistFile(item, f.name)} title="Open file"
-                style={{ background: 'none', border: 'none', padding: 0, color: C.blue, textDecoration: 'underline', cursor: 'pointer', fontSize: '0.82rem', fontFamily: 'DM Sans, sans-serif', textAlign: 'left', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {f.name}
-              </button>
-              <button type="button" onClick={() => handleRemoveFile(applicantId, item, f.name)} disabled={rowBusy}
-                style={{ flexShrink: 0, padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: rowBusy ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: rowBusy ? 0.5 : 1 }}>
-                {removing ? 'Removing...' : 'Remove'}
-              </button>
-              {f.source === 'volunteer' && (
-                <span style={{ padding: '0.12rem 0.45rem', borderRadius: '999px', fontSize: '0.62rem', fontWeight: 700, letterSpacing: '0.02em', textTransform: 'uppercase', background: C.blue + '14', color: C.blue, border: `1px solid ${C.blue}44`, whiteSpace: 'nowrap', flexShrink: 0 }}>volunteer upload</span>
-              )}
-            </div>
-          )
-        })}
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <button type="button" onClick={() => ref.current?.click()} disabled={rowBusy}
-            style={{ padding: '0.2rem 0.65rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 600, cursor: rowBusy ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: rowBusy ? 0.5 : 1 }}>
-            {uploadingKey === item.key ? 'Uploading...' : '+ Attach File'}
-          </button>
-          {item.key === 'tb_test' && (
-            <>
-              <span style={{ fontSize: '0.67rem', color: 'var(--muted)', fontFamily: 'DM Sans, sans-serif' }}>Expiration Date:</span>
-              <input
-                type="date"
-                value={onboardForm.tb_exp && onboardForm.tb_exp !== 'N/A' && onboardForm.tb_exp !== 'expired' ? onboardForm.tb_exp : ''}
-                onChange={e => setOnboardForm(f => ({ ...f, tb_exp: e.target.value }))}
-                onBlur={e => saveOnboardProgress(applicantId, { onboard_affil_data: buildAffilData() })}
-                onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }}
-                title="Expiration Date"
-                style={{ width: '140px', padding: '0.25rem 0.55rem', borderRadius: '6px', fontSize: '0.75rem', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--text)', outline: 'none', boxSizing: 'border-box' }}
-              />
-            </>
-          )}
-        </div>
-      </div>
+      />
     )
   }
 
@@ -3532,86 +3590,28 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
   // without the approval checkbox — approval only applies during onboarding.
 
   function RecentFileRow({ item, applicantId }) {
-    const ref = useRef(null)
     if (!item.bucket || !item.urlKey) return null
 
-    const entry   = recentFiles[applicantId]?.[item.key]
-    const files   = entry?.files || []
+    const entry     = recentFiles[applicantId]?.[item.key]
+    const files     = entry?.files || []
     const uploadKey = `${applicantId}-${item.key}`
-    const rowBusy = recentUploadingKey === uploadKey ||
-      (recentRemovingFile?.applicantId === applicantId && recentRemovingFile?.itemKey === item.key)
+    const removeMatches = recentRemovingFile?.applicantId === applicantId && recentRemovingFile?.itemKey === item.key
+    const rowBusy   = recentUploadingKey === uploadKey || removeMatches
 
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginTop: '0.4rem' }}>
-        <input ref={ref}
-               type="file"
-               multiple
-               accept=".pdf,.jpg,.jpeg,.png,.webp,image/*"
-               style={{ display: 'none' }}
-               onChange={e => {
-                 const picked = Array.from(e.target.files || [])
-                 if (picked.length > 0) handleRecentFileUpload(applicantId, item, picked)
-                 e.target.value = ''
-               }}
-        />
-
-        {entry?.loading && <span style={{ fontSize: '0.72rem', color: 'var(--muted)', fontStyle: 'italic' }}>Loading files…</span>}
-        {entry?.error && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-            {/* The stored object is gone/unreadable. Show a friendly label in the
-                file-name slot (blue like a file name, but not a link) and keep
-                the raw storage error in the tooltip for debugging. */}
-            <span title={entry.error} style={{ fontSize: '0.82rem', color: C.blue, fontFamily: 'DM Sans, sans-serif' }}>Stale File Reference</span>
-            <button type="button" onClick={() => handleRecentClearBrokenFile(applicantId, item)} disabled={rowBusy}
-              title="Clear the reference so you can upload a new file"
-              style={{ padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: rowBusy ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: rowBusy ? 0.5 : 1 }}>
-              {recentRemovingFile?.applicantId === applicantId && recentRemovingFile?.itemKey === item.key ? 'Clearing...' : 'Remove'}
-            </button>
-          </div>
-        )}
-
-        {/* A stored path with no readable files is an empty document (older
-            clients stored an empty zip when the last file was removed) — say
-            so instead of showing a blank row. */}
-        {entry && !entry.loading && !entry.error && files.length === 0 && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <span style={{ fontSize: '0.72rem', color: C.danger }}>Stored document is empty — no files inside.</span>
-            <button type="button" onClick={() => handleRecentClearBrokenFile(applicantId, item)} disabled={rowBusy}
-              title="Clear the empty document so a new file can be attached"
-              style={{ padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: rowBusy ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: rowBusy ? 0.5 : 1 }}>
-              {recentRemovingFile?.applicantId === applicantId && recentRemovingFile?.itemKey === item.key ? 'Clearing...' : 'Remove'}
-            </button>
-          </div>
-        )}
-
-        {files.map(f => {
-          const removing = recentRemovingFile?.applicantId === applicantId &&
-                           recentRemovingFile?.itemKey === item.key &&
-                           recentRemovingFile?.name === f.name
-          return (
-            <div key={f.name} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              <button type="button" onClick={() => openRecentFile(applicantId, item, f.name)} title="Open file"
-                style={{ background: 'none', border: 'none', padding: 0, color: C.blue, textDecoration: 'underline', cursor: 'pointer', fontSize: '0.82rem', fontFamily: 'DM Sans, sans-serif', textAlign: 'left', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {f.name}
-              </button>
-              <button type="button" onClick={() => handleRecentRemoveFile(applicantId, item, f.name)} disabled={rowBusy}
-                style={{ flexShrink: 0, padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: rowBusy ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: rowBusy ? 0.5 : 1 }}>
-                {removing ? 'Removing...' : 'Remove'}
-              </button>
-              {f.source === 'volunteer' && (
-                <span style={{ padding: '0.12rem 0.45rem', borderRadius: '999px', fontSize: '0.62rem', fontWeight: 700, letterSpacing: '0.02em', textTransform: 'uppercase', background: C.blue + '14', color: C.blue, border: `1px solid ${C.blue}44`, whiteSpace: 'nowrap', flexShrink: 0 }}>volunteer upload</span>
-              )}
-            </div>
-          )
-        })}
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <button type="button" onClick={() => ref.current?.click()} disabled={rowBusy}
-            style={{ padding: '0.2rem 0.65rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 600, cursor: rowBusy ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: rowBusy ? 0.5 : 1 }}>
-            {recentUploadingKey === uploadKey ? 'Uploading...' : '+ Attach File'}
-          </button>
-        </div>
-      </div>
+      <AttachmentList
+        accept=".pdf,.jpg,.jpeg,.png,.webp,image/*"
+        entry={entry}
+        files={files}
+        busy={rowBusy}
+        uploading={recentUploadingKey === uploadKey}
+        removingName={removeMatches ? (recentRemovingFile?.name || true) : null}
+        clearing={removeMatches}
+        onOpen={name => openRecentFile(applicantId, item, name)}
+        onRemoveFile={name => handleRecentRemoveFile(applicantId, item, name)}
+        onClearStale={() => handleRecentClearBrokenFile(applicantId, item)}
+        onAttach={picked => handleRecentFileUpload(applicantId, item, picked)}
+      />
     )
   }
 
@@ -3658,67 +3658,28 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
 
   // The resume on the Recently Added panel works exactly like the other
   // document rows: every file on its own line as a blue underlined link, a
-  // Remove button per file, and an "+ Attach File" button. The attach button
-  // is only shown when there's nothing to list yet.
+  // Remove button per file, a "volunteer upload" pill for files the applicant
+  // submitted, and an always-available "+ Attach File" button (the picker
+  // accepts multiple files and merges them with what is already on file).
   function RecentResumeRow({ applicantId }) {
-    const ref = useRef(null)
-
     const entry = recentResume[applicantId]
     const files = entry?.files || []
     const busy  = recentResumeBusy === applicantId
 
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginTop: '0.4rem' }}>
-        <input ref={ref}
-               type="file"
-               multiple
-               accept=".pdf,.doc,.docx,.txt,.rtf,image/*"
-               style={{ display: 'none' }}
-               onChange={e => {
-                 const picked = Array.from(e.target.files || [])
-                 if (picked.length > 0) handleRecentResumeUpload(applicantId, picked)
-                 e.target.value = ''
-               }}
-        />
-
-        {entry?.loading && <span style={{ fontSize: '0.72rem', color: 'var(--muted)', fontStyle: 'italic' }}>Loading files…</span>}
-
-        {entry?.error && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-            {/* The stored object is gone/unreadable. Show a friendly label in the
-                file-name slot (blue like a file name, but not a link) and keep
-                the raw storage error in the tooltip for debugging. */}
-            <span title={entry.error} style={{ fontSize: '0.82rem', color: C.blue, fontFamily: 'DM Sans, sans-serif' }}>Stale File Reference</span>
-            <button type="button" onClick={() => handleRecentClearBrokenResume(applicantId)} disabled={busy}
-              title="Clear the reference so you can upload a new file"
-              style={{ padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: busy ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: busy ? 0.5 : 1 }}>
-              {busy ? 'Clearing...' : 'Remove'}
-            </button>
-          </div>
-        )}
-
-        {files.map(f => (
-          <div key={f.name} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <button type="button" onClick={() => openRecentResume(applicantId, f.name)} title="Open file"
-              style={{ background: 'none', border: 'none', padding: 0, color: C.blue, textDecoration: 'underline', cursor: 'pointer', fontSize: '0.82rem', fontFamily: 'DM Sans, sans-serif', textAlign: 'left', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {f.name}
-            </button>
-            <button type="button" onClick={() => handleRecentResumeRemove(applicantId, f.name)} disabled={busy}
-              style={{ flexShrink: 0, padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: busy ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: busy ? 0.5 : 1 }}>
-              {busy ? 'Removing...' : 'Remove'}
-            </button>
-          </div>
-        ))}
-
-        {files.length === 0 && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <button type="button" onClick={() => ref.current?.click()} disabled={busy}
-              style={{ padding: '0.2rem 0.65rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 600, cursor: busy ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: busy ? 0.5 : 1 }}>
-              {busy ? 'Uploading...' : '+ Attach File'}
-            </button>
-          </div>
-        )}
-      </div>
+      <AttachmentList
+        accept=".pdf,.doc,.docx,.txt,.rtf,image/*"
+        entry={entry}
+        files={files}
+        busy={busy}
+        uploading={busy}
+        removingName={busy ? true : null}
+        clearing={busy}
+        onOpen={name => openRecentResume(applicantId, name)}
+        onRemoveFile={name => handleRecentResumeRemove(applicantId, name)}
+        onClearStale={() => handleRecentClearBrokenResume(applicantId)}
+        onAttach={picked => handleRecentResumeUpload(applicantId, picked)}
+      />
     )
   }
 
