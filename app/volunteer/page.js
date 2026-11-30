@@ -729,6 +729,8 @@ function VolunteerPageInner() {
     return () => window.removeEventListener('resize', check)
   }, [])
 
+
+    // Unread message badge to make it clearer when you have unread messages
     useEffect(() => {
         const links = [...document.querySelectorAll('link[rel="icon"]')]
         if (!links.length || unreadCount === 0) return
