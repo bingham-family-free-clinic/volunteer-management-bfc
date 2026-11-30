@@ -1583,7 +1583,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
   const [recentFiles,        setRecentFiles]        = useState({})   // { [applicantId]: { [itemKey]: { path, files, loading?, error? } } }
   const [recentRemovingFile, setRecentRemovingFile] = useState(null) // { applicantId, itemKey, name } | null
   const [recentResume,       setRecentResume]       = useState({})   // { [applicantId]: { path, files, loading?, error? } }
-  const [recentResumeBusy,   setRecentResumeBusy]   = useState(null) // applicantId currently uploading/removing
+  const [recentResumeBusy,   setRecentResumeBusy]   = useState(null) // { applicantId, action: 'upload' | 'remove' | 'clear', name? } | null
 
   // Onboarding form
   const EMPTY_FORM = {
@@ -2734,7 +2734,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     const tooBig = filesArr.find(file => file.size > MAX_FILE_SIZE)
     if (tooBig) { msg(`${tooBig.name} is larger than 5 MB`, 'error'); return }
 
-    setRecentResumeBusy(applicantId)
+    setRecentResumeBusy({ applicantId, action: 'upload' })
 
     try {
       const oldPath = await getFreshResumePath(applicantId)
@@ -2766,7 +2766,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     })
     if (!ok) return
 
-    setRecentResumeBusy(applicantId)
+    setRecentResumeBusy({ applicantId, action: 'remove', name: fileName })
 
     try {
       const oldPath = await getFreshResumePath(applicantId)
@@ -2801,7 +2801,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     })
     if (!ok) return
 
-    setRecentResumeBusy(applicantId)
+    setRecentResumeBusy({ applicantId, action: 'clear' })
     try {
       const { error } = await supabase.from('volunteer_applications')
         .update({ resume_url: null })
@@ -3664,7 +3664,8 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
   function RecentResumeRow({ applicantId }) {
     const entry = recentResume[applicantId]
     const files = entry?.files || []
-    const busy  = recentResumeBusy === applicantId
+    const busyEntry = recentResumeBusy?.applicantId === applicantId ? recentResumeBusy : null
+    const busy = !!busyEntry
 
     return (
       <AttachmentList
@@ -3672,9 +3673,9 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
         entry={entry}
         files={files}
         busy={busy}
-        uploading={busy}
-        removingName={busy ? true : null}
-        clearing={busy}
+        uploading={busyEntry?.action === 'upload'}
+        removingName={busyEntry?.action === 'remove' ? (busyEntry.name || true) : null}
+        clearing={busyEntry?.action === 'clear'}
         onOpen={name => openRecentResume(applicantId, name)}
         onRemoveFile={name => handleRecentResumeRemove(applicantId, name)}
         onClearStale={() => handleRecentClearBrokenResume(applicantId)}
