@@ -1871,7 +1871,12 @@ function VolunteerPageInner() {
                           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
                             <path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z" /><circle cx="12" cy="9.5" r="2.5" />
                           </svg>
-                          {sh.role} - BFC{multi ? ` · ${sh.shift_time}` : ''}
+                          <span style={{ display: 'flex', flexWrap: 'wrap', columnGap: '0.3rem' }}>
+                            {/* Each piece is an unbreakable unit, so a line can only wrap
+                                between the role and the time, never inside "10-2" */}
+                            <span style={{ whiteSpace: 'nowrap' }}>{sh.role}</span>
+                            {multi && <span style={{ whiteSpace: 'nowrap' }}>· {sh.shift_time}</span>}
+                          </span>
                         </p>
                       ))}
                     </div>
