@@ -1822,6 +1822,8 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
         } else {
           setChecklist(prev => ({ ...prev, parking_pass: true, parking_pass_url: filename }))
         }
+        // The admin filled this out, so it's no longer a volunteer upload.
+        clearVolunteerUploadFlag(applicantId, 'parking_pass', isRecent)
         await saveGeneratedForm(applicantId, { key: 'parking_pass', urlKey: 'parking_pass_url' }, filename)
 
         await audit('parking_pass_generated', 'applicant', applicantId, volunteer_name,
@@ -1878,6 +1880,8 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
         } else {
           setChecklist(prev => ({ ...prev, confidentiality_agreement: true, confidentiality_url: filename }))
         }
+        // The admin filled this out, so it's no longer a volunteer upload.
+        clearVolunteerUploadFlag(applicantId, 'confidentiality_agreement', isRecent)
         await saveGeneratedForm(applicantId, { key: 'confidentiality_agreement', urlKey: 'confidentiality_url' }, filename)
 
         await audit('confidentiality_agreement_signed', 'applicant', applicantId, printed_name,
@@ -2306,6 +2310,25 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
   }
 
   // ─── Onboarding checklist: multi-file documents ───────────────────────────
+  // Drops one item's "volunteer upload" flag from local state, so the pill
+  // disappears as soon as an admin fills out / edits that document.
+  function clearVolunteerUploadFlag(applicantId, itemKey, isRecent = false) {
+    if (isRecent) {
+      setRecentChecklist(prev => ({
+        ...prev,
+        [applicantId]: {
+          ...(prev[applicantId] || { ...EMPTY_CHECKLIST }),
+          volunteer_uploads: (prev[applicantId]?.volunteer_uploads || []).filter(k => k !== itemKey),
+        },
+      }))
+    } else {
+      setChecklist(prev => ({
+        ...prev,
+        volunteer_uploads: (prev.volunteer_uploads || []).filter(k => k !== itemKey),
+      }))
+    }
+  }
+
   // Writes only the generated form's own columns (approval + path) plus its
   // "volunteer uploaded" flag. Upserting the whole checklist from React state
   // here used to revert a volunteer's newer upload or another admin's approval
