@@ -1,4 +1,4 @@
-create type public.training_qualification_status as enum ('Not Trained', 'Training', 'Trained', 'Trainer');
+create type public.training_qualification_status as enum ('Not Trained', 'Training', 'Trained', 'HighHourTrained', 'Trainer');
 
 create table public.person_role_qualifications (
   person_id uuid not null default gen_random_uuid (),

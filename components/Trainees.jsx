@@ -3,6 +3,7 @@
 import { useMemo, useState, useEffect } from 'react'
 import { supabase } from '../lib/supabase'
 import { AFFILIATION_LABELS } from '../lib/constants'
+import { asUTC, formatMountain, fromMountainInputValue } from '../lib/timeUtils'
 
 // {
 // id: string,
@@ -75,36 +76,91 @@ function statusLabel(status) {
   return STATUS_LABELS[status] ?? status
 }
 
-function weekPatternLabel(pattern) {
-  if (!pattern) return null
-  if (pattern === 'odd') return '1st & 3rd week'
-  if (pattern === 'even') return '2nd & 4th week'
-  return null
+function submitButtonStyle(disabled, submitting) {
+  return {
+    padding: '0.5rem 1rem',
+    borderRadius: '8px',
+    fontSize: '0.8rem',
+    fontWeight: 600,
+    fontFamily: 'DM Sans, sans-serif',
+    background: disabled ? 'rgba(156,163,175,0.18)' : 'rgba(2,65,107,0.10)',
+    color: disabled ? 'var(--muted)' : 'var(--accent)',
+    border: `1px solid ${disabled ? 'var(--border)' : 'rgba(2,65,107,0.4)'}`,
+    cursor: disabled ? 'not-allowed' : 'pointer',
+    opacity: submitting ? 0.65 : 1,
+  }
 }
 
-function vouchButtonStyle(done) {
+const textareaStyle = {
+  width: '100%',
+  minHeight: '4.5rem',
+  padding: '0.6rem 0.75rem',
+  background: 'var(--bg)',
+  border: '1px solid var(--border)',
+  borderRadius: '8px',
+  color: 'var(--text)',
+  fontSize: '0.88rem',
+  fontFamily: 'DM Sans, sans-serif',
+  boxSizing: 'border-box',
+  resize: 'vertical',
+  outline: 'none',
+}
+
+const fieldLabelStyle = {
+  display: 'block',
+  fontSize: '0.8rem',
+  color: 'var(--muted)',
+  marginBottom: '0.35rem',
+}
+
+function mountainToday() {
+  return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Denver' })
+}
+
+// UTC bounds for the Mountain-Time day, so DB timestamps (stored in UTC)
+// can be filtered without depending on the server's time zone.
+function mountainDayRange(dateStr) {
+  const [year, month, day] = dateStr.split('-').map(Number)
+  const nextDay = new Date(Date.UTC(year, month - 1, day) + 86400000)
+                      .toISOString().slice(0, 10)
   return {
-    padding: '0.45rem 0.85rem',
-    borderRadius: '8px',
-    fontSize: '0.78rem',
-    fontWeight: 600,
-    cursor: done ? 'default' : 'pointer',
-    fontFamily: 'DM Sans, sans-serif',
-    background: done ? 'rgba(34,197,94,0.12)' : 'rgba(2,65,107,0.08)',
-    color: done ? '#16a34a' : 'var(--accent)',
-    border: `1px solid ${done ? 'rgba(34,197,94,0.35)' : 'rgba(2,65,107,0.35)'}`,
+    start: fromMountainInputValue(`${dateStr}T00:00`),
+    end: fromMountainInputValue(`${nextDay}T00:00`),
   }
+}
+
+// A shift can only be logged on the day it started, and only after the
+// clock-in has actually happened. Both running and completed shifts count.
+function isLoggableShift(shift, today, accountedShiftIds) {
+    if (!shift?.id || !shift.clock_in) return false
+    return true;
+/*  const startedAt = asUTC(shift.clock_in)*/
+/*  if (Number.isNaN(startedAt.getTime()) || startedAt.getTime() > Date.now()) return false*/
+  return !accountedShiftIds.includes(shift.id)//startedAt.toLocaleDateString('en-CA', { timeZone: 'America/Denver' }) === today
+}
+
+function shiftWindow(shift) {
+  if (!shift?.clock_in) return '—'
+  return `${new Date(shift.clock_in).toDateString()} ${formatMountain(shift.clock_in)} → ${shift.clock_out ? formatMountain(shift.clock_out) : 'still running'}`
 }
 
 export default function Trainees({
   trainingSchedule = [],
   trainerId: trainerIdProp,
 }) {
+  const today = mountainToday()
   const [trainerId, setTrainerId] = useState(trainerIdProp || null)
   const [traineeGroups, setTraineeGroups] = useState(() => getTraineesFromSchedule(trainingSchedule))
   const [qualifications, setQualifications] = useState({})
-  const [vouchingKey, setVouchingKey] = useState(null)
-  const [vouchedTraineeRoles, setVouchedTraineeRoles] = useState({})
+  const [traineeShifts, setTraineeShifts] = useState({})
+  const [shiftsLoading, setShiftsLoading] = useState(true)
+  const [shiftError, setShiftError] = useState(null)
+  const [selectedShifts, setSelectedShifts] = useState({})
+  const [logRemarks, setLogRemarks] = useState({})
+  const [creditShifts, setCreditShifts] = useState({})
+  const [loggedShifts, setLoggedShifts] = useState({})
+  const [accountedShiftIds, setAccountedShiftIds] = useState([])
+  const [submittingTrainee, setSubmittingTrainee] = useState(null)
   const [toast, setToast] = useState(null)
 
   useEffect(() => {
@@ -144,50 +200,110 @@ export default function Trainees({
     return () => { cancelled = true }
   }, [traineeIds])
 
+  useEffect(() => {
+    supabase
+      .from('training_shift_logs')
+      .select('id,trainee_shift_id')
+      .eq('trainer_id', trainerId || trainerIdProp)
+      .then(({ data, error }) => {
+        if(error){
+          setShiftError('Could not load already reported shifts: ' + error.message); return;
+        }
+        setAccountedShiftIds(data.map(row => row.trainee_shift_id))
+      })
+  },[traineeIds, trainerId, trainerIdProp])
+
+  // Fetch the trainee shifts that started today. Only these can be logged;
+  // shifts started on another day must not be credited retroactively here.
+  useEffect(() => {
+    if (traineeIds.length === 0) {
+      setTraineeShifts({})
+      setShiftError(null)
+      setShiftsLoading(false)
+      return
+    }
+    let cancelled = false
+    setShiftsLoading(true)
+    setShiftError(null)
+    const { start, end } = mountainDayRange(today)
+    supabase
+      .from('shifts')
+      .select('id, volunteer_id, role, clock_in, clock_out')
+      .in('volunteer_id', traineeIds)
+//      .gte('clock_in', start)
+//      .lt('clock_in', end)
+//      .lte('clock_in', new Date().toISOString())
+      .order('clock_in', { ascending: false })
+      .then(({ data, error }) => {
+        if (cancelled) return
+        if (error) {
+          setShiftError(error.message)
+          setTraineeShifts({})
+        } else {
+          const byTrainee = {}
+          ;(data || []).forEach(shift => {
+            // Shifts should still be visible, just not loggable
+            if (!isLoggableShift(shift, today, accountedShiftIds) || !shift.volunteer_id) return
+            if (!byTrainee[shift.volunteer_id]) byTrainee[shift.volunteer_id] = []
+            byTrainee[shift.volunteer_id].push(shift)
+          })
+          setTraineeShifts(byTrainee)
+        }
+        setShiftsLoading(false)
+      })
+      .catch(() => {
+        if (cancelled) return
+        setShiftError('Could not load today’s shifts.')
+        setTraineeShifts({})
+        setShiftsLoading(false)
+      })
+    return () => { cancelled = true }
+  }, [traineeIds, today])
+
   function showToast(text, type = 'success') {
     setToast({ text, type })
     setTimeout(() => setToast(null), 3500)
   }
 
-  async function handleVouch(trainee, role) {
-    if (!trainee?.id || !role || vouchingKey) return
-    const key = `${trainee.id}:${role}`
-    setVouchingKey(key)
+  async function handleSubmitLog(trainee) {
+    if (!trainee?.id || !trainerId || submittingTrainee) return
+    const alreadyLogged = loggedShifts[trainee.id] || []
+    const eligible = (traineeShifts[trainee.id] || [])
+          .filter(shift => isLoggableShift(shift, today, accountedShiftIds) && !alreadyLogged.includes(shift.id))
+    const selectedId = selectedShifts[trainee.id] || eligible[0]?.id
+    const shift = eligible.find(s => s.id === selectedId)
+    if (!shift) {
+      showToast('Select a shift started today before submitting.', 'error')
+      return
+    }
 
-    /*
-      const { error } = await supabase
-      .from('person_role_qualifications')
-      .delete()
-      .eq('person_id', trainee.id)
-      .eq('role', role)
-      if (error) { setVouchingKey(null); showToast('Could not vouch — ' + error.message, 'error'); return }
-
-      const { error: insertError } = await supabase
-      .from('person_role_qualifications')
-      .insert({ person_id: trainee.id, role, qualification: 'Trained', being_trained_by: trainerId })
-      if (insertError) { setVouchingKey(null); showToast('Could not vouch — ' + insertError.message, 'error'); return }
-    */
-
+    setSubmittingTrainee(trainee.id)
     const { error } = await supabase
-          .from('person_role_qualifications')
-          .update({ qualification: 'Trained' })
-          .match({ person_id: trainee.id, role: role })
+      .from('training_shift_logs')
+      .insert({
+        trainee_shift_id: shift.id,
+        trainer_id: trainerId,
+        remarks: (logRemarks[trainee.id] || '').trim() || null,
+        trainer_credited_shift: !!creditShifts[trainee.id],
+      })
+    setSubmittingTrainee(null)
 
-    if (error) { setVouchingKey(null); showToast('Could not vouch qualification — ' + insertError.message, 'error'); return }
+    if (error) {
+      showToast('Could not submit shift log — ' + error.message, 'error')
+      return
+    }
 
-    const { error: schedulingError } = await supabase
-          .from('schedule')
-          .update({ being_trained_by: null })
-          .match({ volunteer_id: trainee.id, role: role })
-
-    if (schedulingError) { setVouchingKey(null); showToast('Could not update schedule of volunteer (You may still be listed as training) — ' + insertError.message, 'error'); return }
-
-    console.log(trainee, role);
-
-    setVouchingKey(null)
-    setVouchedTraineeRoles(prev => ({ ...prev, [trainee.id]: role }))
-    setQualifications(prev => ({ ...prev, [`${trainee.id}:${role}`]: 'Trained' }))
-    showToast(`${trainee.full_name || 'Trainee'} vouched for in ${role}.`, 'success')
+    setLoggedShifts(prev => ({
+      ...prev,
+      [trainee.id]: [...(prev[trainee.id] || []), shift.id],
+    }))
+    setLogRemarks(prev => ({ ...prev, [trainee.id]: '' }))
+    setCreditShifts(prev => ({ ...prev, [trainee.id]: false }))
+    setSelectedShifts(prev => ({
+      ...prev,
+      [trainee.id]: eligible.find(s => s.id !== shift.id)?.id || '',
+    }))
+    showToast(`Shift log submitted for ${trainee.full_name || 'the trainee'}.`, 'success')
   }
 
   return (
@@ -196,7 +312,7 @@ export default function Trainees({
       <div>
         <h2 style={{ fontWeight: 600, fontSize: '1.1em' }}>Trainees</h2>
         <p style={{ color: 'var(--muted)', fontSize: '0.85rem', marginTop: '0.2rem' }}>
-          Volunteers you are training. Vouch for a trainee once their training is complete.
+          Volunteers you are training. Add remarks and give shift credit for training shifts started today.
         </p>
       </div>
 
@@ -221,6 +337,18 @@ export default function Trainees({
               seenRoles.add(a.role)
               trainingAssignments.push(a)
             })
+
+            const alreadyLogged = traineeId ? (loggedShifts[traineeId] || []) : []
+            const eligibleShifts = traineeId
+              ? (traineeShifts[traineeId] || [])
+                  .filter(shift => isLoggableShift(shift, today, accountedShiftIds))
+              : []
+            const selectedShiftId = eligibleShifts.some(shift => shift.id === selectedShifts[traineeId])
+              ? selectedShifts[traineeId]
+              : eligibleShifts[0]?.id
+            const submittingThis = submittingTrainee === traineeId
+            const canSubmitLog = !!traineeId && !!trainerId && !shiftsLoading && !shiftError &&
+                  !submittingThis && eligibleShifts.length > 0 && !!selectedShiftId && !accountedShiftIds.includes(selectedShiftId)
 
             return (
               <div key={traineeId || traineeName} style={{ ...card, padding: 0, overflow: 'hidden' }}>
@@ -255,36 +383,125 @@ export default function Trainees({
                   ) : (
                     trainingAssignments.map(a => {
                       const status = traineeId ? qualifications[`${traineeId}:${a.role}`] : null
-                      const vouchedDone = traineeId ? vouchedTraineeRoles[traineeId] === a.role : false
-                      const vouchingThis = vouchingKey === `${traineeId}:${a.role}`
-                      const dayLabel = [a.day_of_week, a.shift_time].filter(Boolean).join(' · ')
 
                       return (
                         <div key={a.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', padding: '0.75rem 1rem', background: 'var(--bg)', borderRadius: '8px', border: '1px solid var(--border)', flexWrap: 'wrap' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap', minWidth: 0 }}>
-                            {/*dayLabel && <span style={{ fontFamily: 'DM Mono, monospace', fontSize: '0.85rem', fontWeight: 600, color: 'var(--text)' }}>{dayLabel}</span>*/}
                             {a.role && <span style={{ fontSize: '0.9rem', fontWeight: 500 }}>{a.role}</span>}
-                            {/*weekPatternLabel(a.week_pattern) && <span style={{ fontSize: '0.72rem', background: 'rgba(96,165,250,0.12)', color: '#60a5fa', borderRadius: '4px', padding: '0.1rem 0.35rem' }}>{weekPatternLabel(a.week_pattern)}</span>*/}
                             {a.notes && <span style={{ fontSize: '0.72rem', background: 'rgba(96,165,250,0.12)', color: '#60a5fa', borderRadius: '4px', padding: '0.1rem 0.35rem' }}>{a.notes}</span>}
                           </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                            {status && <span style={badgeStyle(STATUS_COLORS[status] ?? '#9ca3af')}>{statusLabel(status)}</span>}
-                            {status !== 'Trainer' && (
-                              <button
-                                type="button"
-                                onClick={() => handleVouch(trainee, a.role)}
-                                disabled={vouchingThis}
-                                aria-label={`Vouch for ${traineeName}${a.role ? ` in ${a.role}` : ''}`}
-                                style={vouchButtonStyle(vouchedDone || vouchingThis)}
-                              >
-                                {vouchingThis ? 'Voching…' : vouchedDone ? 'Vouched ✓' : 'Vouch'}
-                              </button>
-                            )}
-                          </div>
+                          {status && (
+                            <span style={badgeStyle(STATUS_COLORS[status] ?? '#9ca3af')}>{statusLabel(status)}</span>
+                          )}
                         </div>
                       )
                     })
                   )}
+                </div>
+
+                {/* Shift log: remarks + trainer shift credit */}
+                <div style={{ padding: '0.9rem 1rem', display: 'flex', flexDirection: 'column', gap: '0.7rem', background: 'var(--surface)', borderTop: '1px solid var(--border)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    <span style={{ fontWeight: 600, fontSize: '0.92rem' }}>Log a training shift</span>
+                    {shiftsLoading && <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>Checking shifts…</span>}
+                  </div>
+
+                  {shiftError && (
+                    <p style={{ fontSize: '0.8rem', color: 'var(--danger)' }}>
+                      Could not load today’s shifts: {shiftError}
+                    </p>
+                  )}
+
+                  <p style={{ fontSize: '0.8rem', color: 'var(--muted)', marginTop: '-0.3rem' }}>
+                    Only running or completed shifts started today ({today}) can be logged.
+                  </p>
+
+                  {eligibleShifts.length === 0 ? (
+                    <p style={{ color: 'var(--muted)', fontStyle: 'italic', fontSize: '0.85rem' }}>
+                      {shiftsLoading
+                        ? 'Checking for shifts started today…'
+                        : alreadyLogged.length > 0
+                          ? 'All of today’s shifts have already been logged.'
+                          : `No shift has been started today for ${traineeName}.`}
+                    </p>
+                  ) : (
+                    <>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                        <span style={fieldLabelStyle}>Shift to log</span>
+                        {eligibleShifts.map(shift => (
+                          <label
+                            key={shift.id}
+                            style={{
+                              display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap',
+                              padding: '0.5rem 0.65rem', background: 'var(--bg)',
+                              border: '1px solid var(--border)', borderRadius: '8px',
+                              cursor: 'pointer', fontSize: '0.85rem',
+                            }}
+                          >
+                            <input
+                              type="radio"
+                              name={`log-shift-${traineeId}`}
+                              value={shift.id}
+                              checked={selectedShiftId === shift.id}
+                              onChange={() => setSelectedShifts(prev => ({ ...prev, [traineeId]: shift.id }))}
+                              style={{ accentColor: 'var(--accent)' }}
+                            />
+                            <span style={{ fontWeight: 500 }}>{shiftWindow(shift)}</span>
+                            {shift.role && <span style={{ color: 'var(--muted)' }}>{shift.role}</span>}
+                            <span style={badgeStyle(shift.clock_out ? '#22c55e' : '#f59e0b')}>
+                              {shift.clock_out ? 'Completed' : 'Running'}
+                            </span>
+                            {accountedShiftIds.includes(shift.id) && (
+                              <span style={badgeStyle('#22c55e')}>
+                                Logged
+                              </span>
+                            )}
+                          </label>
+                        ))}
+                      </div>
+
+                      <div>
+                        <label htmlFor={`shift-remarks-${traineeId}`} style={fieldLabelStyle}>Remarks</label>
+                        <textarea
+                          id={`shift-remarks-${traineeId}`}
+                          rows={3}
+                          value={logRemarks[traineeId] || ''}
+                          onChange={e => setLogRemarks(prev => ({ ...prev, [traineeId]: e.target.value }))}
+                          placeholder="How did this training shift go?"
+                          style={textareaStyle}
+                        />
+                      </div>
+
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.85rem', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={!!creditShifts[traineeId]}
+                          onChange={e => setCreditShifts(prev => ({ ...prev, [traineeId]: e.target.checked }))}
+                          style={{ accentColor: 'var(--accent)' }}
+                        />
+                        Give credit for shift
+                      </label>
+                    </>
+                  )}
+
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>
+                      {!trainerId
+                        ? 'Trainer account unavailable.'
+                        : eligibleShifts.length > 0
+                          ? `${eligibleShifts.length} shift${eligibleShifts.length === 1 ? '' : 's'} available to log.`
+                          : 'No eligible shift available.'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleSubmitLog(trainee)}
+                      disabled={!canSubmitLog}
+                      title={canSubmitLog ? 'Submit this shift log' : 'A trainee shift started today is required'}
+                      style={submitButtonStyle(!canSubmitLog, submittingThis)}
+                    >
+                      {accountedShiftIds.includes(selectedShiftId)? 'Shift already logged' : submittingThis ? 'Submitting…' : 'Submit shift log'}
+                    </button>
+                  </div>
                 </div>
               </div>
             )

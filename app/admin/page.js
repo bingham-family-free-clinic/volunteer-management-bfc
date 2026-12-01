@@ -2370,7 +2370,7 @@ export default function AdminPage() {
                       )}
                       {isOpen && (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                          <select value={addVolId} onChange={e => setAddVolId(e.target.value)} style={inputStyle}><option value="">— Select volunteer —</option>{userList.map(v => <option key={v.id} value={v.id}>{v.full_name}</option>)}</select>
+                              <select value={addVolId} onChange={e => setAddVolId(e.target.value)} style={inputStyle}><option value="">— Select volunteer —</option>{userList.map(v => <option key={v.id} value={v.id}>{v.full_name} {(volunteerRoleQualifications[v.id]) && volunteerRoleQualifications[v.id][role] == 'Trainee' && (<>(Trainee)</>)}</option>)}</select>
                           {(() => {
                             const role_trainers = userList.filter((user) => {
                               const usrobj = volunteerRoleQualifications[user.id]
