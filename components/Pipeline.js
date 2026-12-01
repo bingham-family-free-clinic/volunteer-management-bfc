@@ -3235,8 +3235,10 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     const applicant = selected
     if (!applicant) return
     if (!allStepsValid) {
-      const missing = getMissingOnboardingRequirements()
-      msg(`Missing required: ${missing.join(', ')}.`, 'error')
+      const parts = []
+      if (missingRequiredDocs.length > 0) parts.push(`Missing required: ${missingRequiredDocs.join(', ')}.`)
+      if (missingApprovalDocs.length > 0) parts.push(`Missing approval: ${missingApprovalDocs.join(', ')}.`)
+      msg(parts.join(' ') || `Missing required: ${getMissingOnboardingRequirements().join(', ')}.`, 'error')
       if (!step1Valid()) setOnboardStep(1)
       else if (!step2Valid) setOnboardStep(2)
       else setOnboardStep(3)
@@ -3397,11 +3399,23 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
   const requiredChecks         = onboardingPrefsSaved
     ? getRequiredDocKeys(onboardForm.affiliation, onboardForm.default_role)
     : []
+  // Required docs with no file uploaded AND not approved. Approving a required
+  // doc is an explicit admin sign-off, so an approved doc never counts as
+  // missing even when nothing is on file.
   const missingRequiredDocs    = requiredChecks
-    .filter(key => !checklist[key])
+    .filter(key => {
+      if (checklist[key]) return false
+      const item = ONBOARDING_DOCS.find(i => i.key === key)
+      return !item?.urlKey || !checklist[item.urlKey]
+    })
     .map(key => ONBOARDING_DOCS.find(i => i.key === key)?.label ?? key)
+  // Every doc field with a file on file that hasn't been approved — required or
+  // not. Uploaded-but-unapproved is what blocks the waitlist hand-off.
+  const missingApprovalDocs    = ONBOARDING_DOCS
+    .filter(item => item.urlKey && checklist[item.urlKey] && !checklist[item.key])
+    .map(item => item.label)
   const completedRequiredCount = requiredChecks.length - missingRequiredDocs.length
-  const docsComplete           = missingRequiredDocs.length === 0
+  const docsComplete           = missingRequiredDocs.length === 0 && missingApprovalDocs.length === 0
 
   // ─── Shared styles ────────────────────────────────────────────────────────
 
@@ -3797,7 +3811,6 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     return getMissingAffiliationRequirements().length === 0
   }
   const step2Valid    = !!onboardForm.default_role
-  const missingOnboardingRequirements = getMissingOnboardingRequirements()
   const allStepsValid = step1Valid() && step2Valid && docsComplete
 
   function profileSummary() {
@@ -4605,10 +4618,17 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
                   }
                 </div>
 
-                {!allStepsValid && missingOnboardingRequirements.length > 0 && (
+                {(missingRequiredDocs.length > 0 || missingApprovalDocs.length > 0) && (
                   <div style={{ padding: '0.75rem 1rem', borderRadius: '8px', background: C.danger + '08', border: `1px solid ${C.danger}44`, fontSize: '0.83rem', color: C.danger, fontWeight: 500, lineHeight: 1.6 }}>
-                    <span style={{ fontWeight: 700 }}>Missing required:</span>{' '}
-                    <span style={{ fontWeight: 700 }}>{missingOnboardingRequirements.join(', ')}</span>.
+                    {missingRequiredDocs.length > 0 && (<>
+                      <span style={{ fontWeight: 700 }}>Missing required:</span>{' '}
+                      <span style={{ fontWeight: 700 }}>{missingRequiredDocs.join(', ')}</span>.
+                    </>)}
+                    {missingRequiredDocs.length > 0 && missingApprovalDocs.length > 0 && ' '}
+                    {missingApprovalDocs.length > 0 && (<>
+                      <span style={{ fontWeight: 700 }}>Missing approval:</span>{' '}
+                      <span style={{ fontWeight: 700 }}>{missingApprovalDocs.join(', ')}</span>.
+                    </>)}
                   </div>
                 )}
 
