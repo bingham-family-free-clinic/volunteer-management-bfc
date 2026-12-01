@@ -1,63 +1,38 @@
 ---
-title: Permissions
+title: Administrative access and portal views
 feature: permissions
 keywords:
-  - roles
-  - access control
-  - routing
+  - admin access
+  - administrative privileges
+  - role
   - default role
   - affiliation
-  - admin access
-related:
-  - volunteers
-last_generated: 2026-11-16
+  - switch view
+  - who has access
+related: []
+last_generated: 2026-11-30
 ---
 
-# Purpose
+# Access principles
 
-The permissions feature controls who can access each part of the volunteer management platform. Access is driven by Supabase profile fields such as role, default role, affiliation, and team, combined with route-level guards.
+Administrative access depends on both admin status and an eligible default position or Clinical Care Volunteer affiliation. An eligible position alone does not grant admin status, and admin status alone does not grant every tab.
 
-# Pages
+Eligible default positions are Lab Director, Director, Information Systems, Provider, Administrative Assistant, Executive Assistant, OSSM, Office Manager, Human Resources, and Credentialing. Clinical Care Volunteer affiliation also qualifies an admin account for the dashboard.
 
-- `/` — Login and password recovery; public.
-- `/volunteer` — Default volunteer landing after login.
-- `/provider` — Provider portal; requires `default_role = 'Provider'`.
-- `/admin` — Admin dashboard; requires `role = 'admin'` and `hasAdminAccess()`.
-- `/clinical-supervisor` — Clinical Supervisor view; requires `default_role = 'Clinical Supervisor'` or `role = 'admin'`.
-- `/ossm` — OSSM missionary oversight; authenticated session only.
-- `/guest-hours` — Public guest hours form; no sign-in required.
-- `/schedule/[token]` — Public interview self-scheduling with a valid token.
+If the dashboard says your default role lacks administrative privileges, meet with the Volunteer Committee to review your default role.
 
-# Workflows
+# Getting to another view
 
-1. User logs in at `/` with Supabase email/password auth; session persists under key `bingham-app`.
-2. Login redirect: providers go to `/provider`; all others go to `/volunteer`.
-3. From `/volunteer`, eligible users see Switch View buttons to Admin, Clinical Supervisor, or OSSM based on profile fields.
-4. Direct navigation to gated routes is redirected when the user does not meet the access rule.
+From Volunteer view, eligible accounts use Switch View to enter Admin or Clinical Supervisor view. OSSM accounts have OSSM View. Admins return through Volunteer View. Providers have a separate Provider view with My Shifts, Schedule, Messages, and Account.
 
-# Business rules
+The Clinical Supervisor page admits Clinical Supervisors and admins. An Office Manager without admin status may see Switch View but cannot enter that page under the current access rules; ask an admin for assistance.
 
-- `profiles.role = 'admin'` unlocks `/admin`.
-- `hasAdminAccess()` requires `affiliation = 'provider'` or `default_role` in an approved set including Director, Administrative Assistant, Office Manager, and others.
-- Admin tab visibility depends on `default_role`; for example, Office Manager sees Live, Scheduling, Volunteers, Pipeline, Shifts, Data, Call-Outs, and Weekly Training.
-- Mobile layout switches to bottom nav or sidebar patterns around 428px viewport width.
+# Exact admin tab availability
 
-# User roles
+- admin-access-teams.md: Lab Director, Credentialing, Office Manager, OSSM, and Human Resources.
+- admin-access-leadership.md: Director, Administrative Assistant, Executive Assistant, Information Systems, Provider, and other eligible admin accounts.
+- messaging-audiences.md: HR message visibility is a separate rule.
 
-- Admin: broadest access across admin tabs based on default_role.
-- Clinical Supervisor: shift-scoped view for scheduled shifts.
-- OSSM: missionary oversight view.
-- Provider: clinical availability and scheduling.
-- Volunteer: default volunteer portal.
+# Changes to privileges
 
-# Frequently asked questions
-
-Q: Can an Office Manager access `/clinical-supervisor`?
-A: Only if they also have `role = 'admin'`; otherwise they are redirected to `/volunteer`.
-
-Q: How do Switch View buttons appear?
-A: Based on profile fields such as `role = 'admin'` or `default_role = 'Clinical Supervisor'` / `'Office Manager'` / `'OSSM'`.
-
-# Related documents
-
-- volunteers.md — profile fields that drive access
+The Director controls the Role field in volunteer editing and assignment of protected administrative positions. Do not assume changing affiliation or default position alone grants full access. Ask the Director or another admin to review an access issue.

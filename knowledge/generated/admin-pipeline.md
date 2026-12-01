@@ -23,6 +23,8 @@ Locate admin-only pipeline controls. The applicant lifecycle and onboarding requ
 
 # Workflows
 
+On desktop, open Admin > Volunteers > Pipeline, then select Calendar, Recently Added, or Email Templates inside Pipeline. On mobile, open the admin menu > Pipeline, then the relevant Pipeline tab.
+
 - **Email Templates:** Edit automated applicant messages and the new-volunteer packet.
 - **Calendar:** View and schedule interviews; block times when admin interviewers are unavailable.
 - **Recently Added:** Applicants who completed onboarding can complete parking-pass and confidentiality forms.

@@ -41,7 +41,7 @@ Explain the admin tools for maintaining volunteer profiles, active status, guest
 
 - The Providers tools help credentialing staff identify providers who need credentials, view recurring shifts, schedule recurring shifts, and schedule one-time shifts.
 - A calendar lets admins and clinical supervisors view when providers are expected at the clinic.
-- Providers are automatically clocked in for scheduled shifts and do not clock in or out themselves. See admin-live-attendance.md for provider hours approval.
+- For provider timekeeping and approval controls, see admin-live-attendance.md. The admin tab is labeled Hours.
 
 # Frequently asked questions
 
@@ -52,7 +52,7 @@ Q: What does affiliation control?
 A: It identifies the volunteer's organizational context and related information, such as clinical-care credentials or missionary-specific details.
 
 Q: Where can I see provider attendance plans?
-A: Use the Providers calendar; provider hours approval is in Provider Hours.
+A: Use the Providers calendar; provider hours approval is in Hours.
 
 # Related documents
 
