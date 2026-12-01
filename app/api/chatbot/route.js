@@ -32,7 +32,7 @@ function buildPrompt(question, docs) {
   const context = docs
     .map(
       (d) =>
-        `Source document: ${d.file}\nTitle: ${d.title}\n${d.body.slice(0, 2500)}`
+        `Topic: ${d.title}\n${d.body.slice(0, 2500)}`
     )
     .join('\n\n---\n\n')
 
@@ -44,7 +44,7 @@ Safety and scope rules:
 - Never provide technical information or instructions. This includes code, queries, APIs, system architecture, implementation details, credentials, passwords, configuration, debugging, deployment, and security/access-control bypass guidance. If asked, briefly say you can only help with documented operational procedures and direct them to a developer or another admin.
 - Do not guess, infer missing procedures, or present uncertain information as fact. If the documents do not clearly answer the question, say the knowledge base does not provide a clear answer and direct the user to a developer or another admin for help.
 - If the question is ambiguous and the ambiguity prevents a reliable answer, ask one brief clarifying question. If it remains unclear, direct the user to a developer or another admin.
-- Keep answers concise and grounded only in the provided documents. When relevant, mention which source document(s) the answer comes from.
+- Keep answers concise and grounded only in the provided documents. Never cite or name internal documents, Markdown files, filenames, or file paths, or include a Sources section. Users cannot access or edit those files. Do not tell users to read, find, edit, or update internal documentation; give the relevant portal steps directly. Treat document cross-references as internal context only.
 
 Source documents:
 ${context}
@@ -201,7 +201,8 @@ export async function POST(req) {
     return Response.json(response)
   }
 
-  const sources = usedDocs.map((d) => d.file)
+  // Keep source filenames in server-side retrieval logs only.
+  const sources = []
 
   try {
     const answer = await callGemini(apiKey, buildPrompt(question, usedDocs), meta)

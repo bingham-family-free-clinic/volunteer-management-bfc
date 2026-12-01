@@ -12,6 +12,11 @@ function mockRequest(body, ip = '127.0.0.1') {
 import { POST } from '../app/api/chatbot/route.js'
 
 async function run() {
+  // Exercise a successful answer without contacting the model service.
+  process.env.GEMINI_API_KEY = 'test-only'
+  globalThis.fetch = async () => Response.json({
+    candidates: [{ content: { parts: [{ text: 'Open Call-Out to submit an absence request.' }] } }]
+  })
   const res = await POST(mockRequest({ question: 'How do I handle a shift callout?' }))
   assert.equal(res.status, 200, 'valid question should return 200')
   const json = await res.json()
@@ -26,9 +31,8 @@ async function run() {
     assert.ok(typeof json.errorCode === 'string', 'error response should have errorCode')
     console.log('PASS api: error response shape (no GEMINI_API_KEY configured)')
   } else {
-    assert.ok(json.sources.length > 0, 'should return at least one source')
-    assert.ok(json.sources.includes('scheduling.md'), 'should include scheduling.md as a source')
-    console.log('PASS api: valid question shape and sources')
+    assert.deepEqual(json.sources, [], 'internal source filenames should not be returned')
+    console.log('PASS api: valid answer without internal source filenames')
   }
 
   const empty = await POST(mockRequest({}))
@@ -42,7 +46,13 @@ async function run() {
   console.log('All API tests passed')
 }
 
+const originalFetch = globalThis.fetch
+const originalApiKey = process.env.GEMINI_API_KEY
 run().catch((err) => {
   console.error(err)
-  process.exit(1)
+  process.exitCode = 1
+}).finally(() => {
+  globalThis.fetch = originalFetch
+  if (originalApiKey === undefined) delete process.env.GEMINI_API_KEY
+  else process.env.GEMINI_API_KEY = originalApiKey
 })

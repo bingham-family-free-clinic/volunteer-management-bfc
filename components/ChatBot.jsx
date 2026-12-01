@@ -100,7 +100,6 @@ export default function ChatBot() {
         answer: data.answer,
         error: data.error,
         errorCode: data.errorCode,
-        sources: data.sources || [],
         placeholder: Boolean(data.placeholder),
         at: new Date(),
       }
@@ -111,7 +110,6 @@ export default function ChatBot() {
         question: q,
         error: err.message || 'Request failed. Please check your connection and try again.',
         errorCode: 'unknown',
-        sources: [],
         placeholder: false,
         at: new Date(),
       }
@@ -234,7 +232,7 @@ export default function ChatBot() {
       <div style={{ ...card, display: 'flex', flexDirection: 'column', gap: '1rem', maxWidth: '820px' }}>
       <h2 style={{ fontWeight: 600, fontSize: '1.15rem', margin: 0, color: 'var(--text)' }}>BFC ChatBot</h2>
       <p style={{ fontSize: '0.85rem', color: 'var(--muted)', margin: 0 }}>
-        Ask about scheduling, attendance, volunteers, messaging, permissions, and more. Answers come from the generated knowledge base.
+        Ask about scheduling, attendance, volunteers, messaging, permissions, and more.
       </p>
 
       <form onSubmit={ask} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
@@ -286,14 +284,6 @@ export default function ChatBot() {
                 )}
               </div>
               <div style={{ background: 'var(--bg)', padding: '1rem 1.25rem', borderRadius: '10px', border: '1px solid var(--border)', fontSize: '0.95rem', lineHeight: 1.6, color: 'var(--text)' }} dangerouslySetInnerHTML={{ __html: markdownToHtml(entry.answer) }}></div>
-              {entry.sources && entry.sources.length > 0 && (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-                  <span style={{ fontSize: '0.75rem', color: 'var(--muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Sources:</span>
-                  {entry.sources.map((s, i) => (
-                    <span key={i} style={{ fontSize: '0.8rem', padding: '0.2rem 0.55rem', borderRadius: '6px', background: 'rgba(2,65,107,0.08)', color: 'var(--accent)', border: '1px solid rgba(2,65,107,0.25)', fontFamily: 'DM Mono, monospace' }}>{s}</span>
-                  ))}
-                </div>
-              )}
             </>
           )}
         </div>
@@ -321,9 +311,7 @@ export default function ChatBot() {
               </div>
               {h.error ? (
                 <p style={{ fontSize: '0.75rem', color: '#ef4444', margin: '0.3rem 0 0', fontStyle: 'italic' }}>{h.error}</p>
-              ) : h.sources && h.sources.length > 0 && (
-                <p style={{ fontSize: '0.75rem', color: 'var(--muted)', margin: '0.3rem 0 0', fontStyle: 'italic' }}>Sources: {h.sources.join(', ')}</p>
-              )}
+              ) : null}
             </div>
           ))}
         </div>
