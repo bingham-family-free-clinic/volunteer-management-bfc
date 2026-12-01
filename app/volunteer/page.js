@@ -630,7 +630,7 @@ function VolunteerPageInner() {
   const [unreadCount, setUnreadCount] = useState(0)
 
   // ── Account tab state (lazy) ──────────────────────────────────────────────
-  const [allShifts, setAllShifts]               = useState([])
+  const [accountSummary, setAccountSummary]     = useState({ totalHours: 0, completedShifts: 0 })
   const [shifts, setShifts]                     = useState([])
   const [showShiftHistory, setShowShiftHistory] = useState(false)
   const [newPassword, setNewPassword]           = useState('')
@@ -1228,12 +1228,9 @@ function VolunteerPageInner() {
     if (!user || fetchedTabs.current.has('account')) return
     fetchedTabs.current.add('account')
 
-    const [{ data: all }, { data: history }, pushState] = await Promise.all([
-      supabase
-        .from('shifts')
-        .select('id, clock_in, clock_out')
-        .eq('volunteer_id', user.id)
-        .not('clock_out', 'is', null),
+    const [{ data: summary }, { data: history }, pushState] = await Promise.all([
+      // Aggregated server-side: one row instead of every completed shift.
+      supabase.rpc('volunteer_account_summary'),
       supabase
         .from('shifts')
         .select('id, clock_in, clock_out, role')
@@ -1253,7 +1250,10 @@ function VolunteerPageInner() {
       })(),
     ])
 
-    setAllShifts(all || [])
+    setAccountSummary({
+      totalHours: Number(summary?.[0]?.total_hours ?? 0),
+      completedShifts: Number(summary?.[0]?.completed_shifts ?? 0),
+    })
     setShifts(history || [])
     setPushEnabled(pushState)
   }, [user])
@@ -1532,7 +1532,7 @@ function VolunteerPageInner() {
     return ((asUTC(clock_out) - asUTC(clock_in)) / 3600000).toFixed(1) + 'h'
   }
   function totalHours() {
-    return allShifts.reduce((acc, s) => acc + (asUTC(s.clock_out) - asUTC(s.clock_in)) / 3600000, 0).toFixed(1)
+    return accountSummary.totalHours.toFixed(1)
   }
 
   async function handleSignOut() { await supabase.auth.signOut(); window.location.href = '/' }
@@ -2187,7 +2187,7 @@ function VolunteerPageInner() {
               </div>
               <div style={{ textAlign: 'right' }}>
                 <p style={{ fontSize: '0.8rem', color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '0.3rem' }}>Completed Shifts</p>
-                <p style={{ fontSize: '2rem', fontWeight: 700, fontFamily: 'DM Mono, monospace', color: 'var(--text)', lineHeight: 1 }}>{allShifts.length}</p>
+                <p style={{ fontSize: '2rem', fontWeight: 700, fontFamily: 'DM Mono, monospace', color: 'var(--text)', lineHeight: 1 }}>{accountSummary.completedShifts}</p>
               </div>
             </div>
 
