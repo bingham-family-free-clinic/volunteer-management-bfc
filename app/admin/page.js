@@ -787,8 +787,8 @@ export default function AdminPage() {
   const isHR = profile?.default_role === 'Human Resources'
   const isOSSM = profile?.default_role === 'OSSM'
   const isLabDirector = profile?.default_role === 'Lab Director'
-  const isDirector = profile?.default_role === 'Director'
   const isAdminAssistant = profile?.default_role === 'Administrative Assistant'
+  const isDirector = ['Director', 'Administrative Assistant'].includes(profile?.default_role)
   const isProvider = profile?.default_role === 'Provider'
 
   // Language Coverage tab is scoped to exactly these roles, regardless
@@ -1757,7 +1757,7 @@ export default function AdminPage() {
 
     if (!sameVolunteerEdit && (ADMIN_ROLES.includes(addingRole) || VOLUNTEER_UPDATE_DEFAULT_ROLES.includes(addingRole))) {
       if (vol?.default_role !== addingRole) {
-        if (profile?.default_role !== 'Director') {
+        if (!isDirector) {
           showMessage(
             `Only Directors can assign volunteers without default_role = ${addingRole} to ${addingRole}.`,
             'error'
@@ -2066,7 +2066,7 @@ export default function AdminPage() {
       editForm.default_role !== selectedVolunteer.default_role
 
     if (isNewAdminRole) {
-      if (profile?.default_role !== 'Director') {
+      if (!isDirector) {
         showMessage('Only Directors can assign administrative default roles.', 'error')
         setSaving(false)
         return
@@ -2155,7 +2155,7 @@ export default function AdminPage() {
 
     let finalAffiliation = newAffiliation;
     if (ADMIN_ROLES.includes(newDefaultRole)) {
-      if (profile?.default_role !== 'Director') {
+      if (!isDirector) {
         showMessage('Only Directors can create volunteers with administrative default roles.', 'error');
         setCreating(false);
         return;
@@ -2420,7 +2420,7 @@ export default function AdminPage() {
                             <div><label style={labelStyle}>Start date <span style={{ textTransform: 'none', color: 'var(--muted)', fontSize: '0.72rem' }}>(optional)</span></label><input type="date" value={addStartDate} onChange={e => setAddStartDate(e.target.value)} style={{ ...inputStyle, fontSize: '0.85rem', padding: '0.5rem 0.75rem' }} /></div>
                             <div><label style={labelStyle}>End date <span style={{ textTransform: 'none', color: 'var(--muted)', fontSize: '0.72rem' }}>(optional)</span></label><input type="date" value={addEndDate} onChange={e => setAddEndDate(e.target.value)} style={{ ...inputStyle, fontSize: '0.85rem', padding: '0.5rem 0.75rem' }} /></div>
                           </div>
-                          {profile?.default_role === 'Director' && (
+                          {isDirector && (
                             <div><label style={labelStyle}>Schedule note <span style={{ textTransform: 'none', color: 'var(--muted)', fontSize: '0.72rem' }}>(optional)</span></label><input type="text" value={addNotes} onChange={e => setAddNotes(e.target.value)} placeholder="e.g. arriving late" style={{ ...inputStyle, fontSize: '0.85rem', padding: '0.5rem 0.75rem' }} /></div>
                           )}
                           <button onClick={handleAddEntry} disabled={!addVolId || addingEntry} style={{ padding: '0.75rem 1.25rem', background: 'var(--accent)', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif' }}>{addingEntry ? '...' : (editingEntryId ? 'Save changes' : 'Assign')}</button>
@@ -2710,10 +2710,10 @@ export default function AdminPage() {
                   <div><label style={labelStyle}>Affiliation</label><select value={editForm.affiliation} onChange={e => setEditForm({...editForm, affiliation: e.target.value})} style={inputStyle}><option value="">— Select —</option><option value="missionary">Missionary</option><option value="intern">Intern</option><option value="student">Student</option><option value="volunteer">Volunteer</option><option value="provider">Clinical Care Volunteer</option></select></div>
                   <div><label style={labelStyle}>Credentials / Skills</label><input type="text" value={editForm.credentials} onChange={e => setEditForm({...editForm, credentials: e.target.value})} placeholder="e.g. EMT, Phlebotomy" style={inputStyle} /></div>
                   <div style={{ gridColumn: '1 / -1' }}><label style={labelStyle}>Languages</label><input value={editForm.languages} onChange={e => setEditForm({...editForm, languages: e.target.value})} placeholder="e.g. Spanish, French" style={inputStyle} /></div>
-                  {profile?.default_role === 'Director' && (
+                  {isDirector && (
                     <div><label style={labelStyle}>Role</label><select value={editForm.role} onChange={e => setEditForm({...editForm, role: e.target.value})} style={inputStyle}><option value="volunteer">Volunteer</option><option value="admin">Admin</option></select></div>
                   )}
-                  {!(profile?.default_role === 'Director') && (
+                  {!isDirector && (
                     <div>
                       <label style={labelStyle}>Role</label>
                       <p style={{ padding: '0.75rem 1rem', background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: '8px', color: 'var(--muted)', fontSize: '0.95rem' }}>{editForm.role}</p>
