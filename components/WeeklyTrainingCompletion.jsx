@@ -1,12 +1,10 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { getMonday, toWeekKey, formatWeekRangeShort } from '../lib/trainingUtils'
+import { getMonday, toWeekKey, formatWeekRangeShort, TRACKING_START_DATE, TRACKING_START_WEEK, weekKeyFromDateStr } from '../lib/trainingUtils'
 import { SHIFTS } from '../lib/constants'
 import { isSurveyWeekKey } from './BiannualSurvey'
 
-const TRACKING_START_DATE = '2026-06-29'
-const TRACKING_START_WEEK = toWeekKey(getMonday(new Date(2026, 5, 29))) // 2026-06-29 (Mon)
 
 async function fetchAllRows(supabase, table, buildQuery, pageSize = 1000) {
   let allRows = []
@@ -22,13 +20,6 @@ async function fetchAllRows(supabase, table, buildQuery, pageSize = 1000) {
     from += pageSize
   }
   return allRows
-}
-
-function weekKeyFromDateStr(dateStr) {
-  if (!dateStr) return null
-  const [y, m, d] = String(dateStr).slice(0, 10).split('-').map(Number)
-  if (!y || !m || !d) return null
-  return toWeekKey(getMonday(new Date(y, m - 1, d)))
 }
 
 const RANGE_PRESETS = [
