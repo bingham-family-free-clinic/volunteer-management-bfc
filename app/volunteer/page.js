@@ -237,6 +237,17 @@ async function writeChecklistZip(supabase, bucket, applicantId, itemKey, files) 
   return path
 }
 
+// Deletes stored files that a save just replaced or cleared. `paths` are the
+// candidates (the path the database reported it replaced, plus the path this
+// page last read); `keepPath` is the file now referenced and is never deleted.
+// Best-effort: a failure only warns, so cleanup can never undo a save.
+async function removeReplacedFiles(supabase, bucket, label, paths, keepPath) {
+  const stale = [...new Set((paths || []).filter(p => p && p !== keepPath))]
+  if (stale.length === 0) return
+  const { error } = await supabase.storage.from(bucket).remove(stale)
+  if (error) console.warn(`Could not delete old ${label} file:`, error)
+}
+
 // ── Credential helpers (pure, no state) ─────────────────────────────────────
 function credentialStatus(dateStr) {
   if (!dateStr) return 'missing'
@@ -1567,7 +1578,7 @@ function VolunteerPageInner() {
           .from(item.bucket).upload(path, blob, { contentType: 'application/pdf', upsert: true })
         if (upErr) throw upErr
 
-        const { error: rpcErr } = await supabase.rpc('volunteer_set_checklist_file', {
+        const { data: replacedPath, error: rpcErr } = await supabase.rpc('volunteer_set_checklist_file', {
           p_applicant_id: onboardingApp.id,
           p_item_key: item.key,
           p_url: path,
@@ -1578,12 +1589,11 @@ function VolunteerPageInner() {
         }
 
         // The PDF this one replaces is superseded — delete it so they don't
-        // pile up. Best-effort — a permissions failure only warns.
-        const oldPath = onboardingChecklist?.[item.urlKey]
-        if (oldPath && oldPath !== path) {
-          const { error: delErr } = await supabase.storage.from(item.bucket).remove([oldPath])
-          if (delErr) console.warn(`Could not delete old ${item.label} file:`, delErr)
-        }
+        // pile up. The RPC returns the path it actually replaced (which can be
+        // newer than what this page loaded); the path this page last saw is
+        // cleaned up too. Best-effort — a permissions failure only warns.
+        await removeReplacedFiles(supabase, item.bucket, item.label,
+          [replacedPath, onboardingChecklist?.[item.urlKey]], path)
 
         setOnboardingChecklist(prev => ({
           ...(prev || {}),
@@ -1637,16 +1647,15 @@ function VolunteerPageInner() {
   // present and neither UI could remove.
   async function commitOnboardingFiles(item, oldPath, files) {
     if (files.length === 0) {
-      const { error } = await supabase.rpc('volunteer_clear_checklist_file', {
+      const { data: clearedPath, error } = await supabase.rpc('volunteer_clear_checklist_file', {
         p_applicant_id: onboardingApp.id,
         p_item_key: item.key,
       })
       if (error) throw error
 
-      if (oldPath) {
-        const { error: delErr } = await supabase.storage.from(item.bucket).remove([oldPath])
-        if (delErr) console.warn(`Could not delete old ${item.label} file:`, delErr)
-      }
+      // The RPC returns the path it actually cleared; also delete the one this
+      // page read. Best-effort — a permissions failure only warns.
+      await removeReplacedFiles(supabase, item.bucket, item.label, [clearedPath, oldPath], null)
 
       setOnboardingChecklist(prev => {
         if (!prev) return prev
@@ -1668,7 +1677,7 @@ function VolunteerPageInner() {
 
     const newPath = await writeChecklistZip(supabase, item.bucket, onboardingApp.id, item.key, files)
 
-    const { error } = await supabase.rpc('volunteer_set_checklist_file', {
+    const { data: replacedPath, error } = await supabase.rpc('volunteer_set_checklist_file', {
       p_applicant_id: onboardingApp.id,
       p_item_key: item.key,
       p_url: newPath,
@@ -1679,11 +1688,9 @@ function VolunteerPageInner() {
     }
 
     // The old zip is superseded; delete it so replaced/removed files don't
-    // pile up. Best-effort — a permissions failure only warns.
-    if (oldPath && oldPath !== newPath) {
-      const { error: delErr } = await supabase.storage.from(item.bucket).remove([oldPath])
-      if (delErr) console.warn(`Could not delete old ${item.label} file:`, delErr)
-    }
+    // pile up. The RPC returns the path it actually replaced; the path this
+    // page read is cleaned up too. Best-effort — a permissions failure only warns.
+    await removeReplacedFiles(supabase, item.bucket, item.label, [replacedPath, oldPath], newPath)
 
     setOnboardingChecklist(prev => ({
       ...(prev || {}),

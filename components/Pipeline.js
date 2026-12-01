@@ -222,6 +222,17 @@ async function writeChecklistZip(supabase, bucket, applicantId, itemKey, files) 
   if (error) throw error
   return path
 }
+
+// Deletes stored files that a save just replaced or cleared. `paths` are the
+// candidates (the path the database reported it replaced, plus the path this
+// page last read); `keepPath` is the file now referenced and is never deleted.
+// Best-effort: a failure only warns, so cleanup can never undo a save.
+async function removeReplacedFiles(supabase, bucket, label, paths, keepPath) {
+  const stale = [...new Set((paths || []).filter(p => p && p !== keepPath))]
+  if (stale.length === 0) return
+  const { error } = await supabase.storage.from(bucket).remove(stale)
+  if (error) console.warn(`Could not delete old ${label} file:`, error)
+}
 const TOTAL_STEPS = 3
 
 // Storage bucket holding applicant resumes. A resume is a single file for
@@ -1824,7 +1835,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
         }
         // The admin filled this out, so it's no longer a volunteer upload.
         clearVolunteerUploadFlag(applicantId, 'parking_pass', isRecent)
-        await saveGeneratedForm(applicantId, { key: 'parking_pass', urlKey: 'parking_pass_url' }, filename)
+        await saveGeneratedForm(applicantId, { key: 'parking_pass', urlKey: 'parking_pass_url', bucket: 'onboarding-parking-passes', label: 'parking pass' }, filename)
 
         await audit('parking_pass_generated', 'applicant', applicantId, volunteer_name,
           `Issued ${date_issued}`)
@@ -1882,7 +1893,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
         }
         // The admin filled this out, so it's no longer a volunteer upload.
         clearVolunteerUploadFlag(applicantId, 'confidentiality_agreement', isRecent)
-        await saveGeneratedForm(applicantId, { key: 'confidentiality_agreement', urlKey: 'confidentiality_url' }, filename)
+        await saveGeneratedForm(applicantId, { key: 'confidentiality_agreement', urlKey: 'confidentiality_url', bucket: 'onboarding-confidentiality', label: 'confidentiality agreement' }, filename)
 
         await audit('confidentiality_agreement_signed', 'applicant', applicantId, printed_name,
           `Signed by ${printed_name} on ${date_signed}`)
@@ -2334,6 +2345,13 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
   // here used to revert a volunteer's newer upload or another admin's approval
   // made after this page loaded.
   async function saveGeneratedForm(applicantId, item, filename) {
+    // Remember the PDF this one replaces so it can be deleted afterwards.
+    const { data: prevRow } = await supabase.from('onboarding_checklists')
+      .select(item.urlKey)
+      .eq('applicant_id', applicantId)
+      .maybeSingle()
+    const replacedPath = prevRow?.[item.urlKey] ?? null
+
     const { error } = await supabase.from('onboarding_checklists')
       .upsert({
         applicant_id: applicantId,
@@ -2341,7 +2359,13 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
         [item.urlKey]: filename,
         updated_at: new Date().toISOString(),
       }, { onConflict: 'applicant_id' })
-    if (error) throw error
+    if (error) {
+      if (item.bucket) await supabase.storage.from(item.bucket).remove([filename])   // don't leave the new PDF orphaned
+      throw error
+    }
+
+    // The replaced PDF is no longer referenced — delete it so it doesn't pile up.
+    if (item.bucket) await removeReplacedFiles(supabase, item.bucket, item.label, [replacedPath], filename)
 
     // Clear just this item's volunteer-upload flag, if set.
     const { data: row } = await supabase.from('onboarding_checklists')
@@ -2375,6 +2399,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
   // the targeted admin RPC instead of upserting a whole stale checklist row.
   async function writeChecklistFiles(applicantId, item, oldPath, files) {
     let newPath = null
+    let replacedPath = null   // the path the database reports it replaced
 
     if (files.length > 0) {
       newPath = await writeChecklistZip(supabase, item.bucket, applicantId, item.key, files)
@@ -2382,7 +2407,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
       // Targeted RPC: writes only this item's URL (and clears its volunteer flag
       // server-side). It never touches other URLs, flags, or approvals, so a
       // concurrently-uploaded document isn't clobbered.
-      const { error } = await supabase.rpc('admin_set_checklist_file', {
+      const { data: rpcReplaced, error } = await supabase.rpc('admin_set_checklist_file', {
         p_applicant_id: applicantId,
         p_item_key: item.key,
         p_url: newPath,
@@ -2391,6 +2416,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
         await supabase.storage.from(item.bucket).remove([newPath])   // don't leave the new zip orphaned
         throw error
       }
+      replacedPath = rpcReplaced
     } else {
       // Last file removed — clear just this item's path.
       const { error } = await supabase.from('onboarding_checklists')
@@ -2400,10 +2426,9 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     }
 
     // The old zip is superseded; delete it so replaced/removed files don't pile up.
-    if (oldPath && oldPath !== newPath) {
-      const { error: delErr } = await supabase.storage.from(item.bucket).remove([oldPath])
-      if (delErr) console.warn(`Could not delete old ${item.label} file:`, delErr)
-    }
+    // The RPC returns the path it actually replaced; the path this page read is
+    // cleaned up too.
+    await removeReplacedFiles(supabase, item.bucket, item.label, [replacedPath, oldPath], newPath)
 
     return newPath
   }
