@@ -11,7 +11,6 @@ import {
   ONBOARDING_UPLOAD_DOCS,
   getRequiredDocKeys,
   hasSavedOnboardingPrefs,
-  isDocRequired,
 } from '../lib/onboardingDocs'
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -2017,6 +2016,18 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     } : EMPTY_CHECKLIST)
   }
 
+  // True when the applicant has a TB test document on file. Read straight from
+  // the DB rather than the local checklist state, so a document uploaded (or
+  // removed) while this page was open is still accounted for.
+  async function hasUploadedTbTest(applicantId) {
+    const { data } = await supabase
+      .from('onboarding_checklists')
+      .select('tb_test_url')
+      .eq('applicant_id', applicantId)
+      .maybeSingle()
+    return !!data?.tb_test_url
+  }
+
   async function loadTemplates() {
     setTemplatesLoading(true)
     const { data, error } = await supabase
@@ -2184,7 +2195,8 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
 
     setMovingStage(true)
 
-    const uid = await createAccountAndProfile(applicant, affiliation, onboardForm)
+    const tbTestUploaded = await hasUploadedTbTest(applicant.id)
+    const uid = await createAccountAndProfile(applicant, affiliation, onboardForm, tbTestUploaded)
     if (!uid) { setMovingStage(false); return }
 
     // Move stage (persisting the picked affiliation for the onboarding steps)
@@ -3132,8 +3144,9 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
   // Shared account-creation core for the interview and onboarding entry
   // points. Creates the auth user + profiles row. Returns the new profile id,
   // or null (with an error toast) when anything failed. `form` supplies the
-  // staff-entered extras/position and may be empty.
-  async function createAccountAndProfile(applicant, affil, form) {
+  // staff-entered extras/position and may be empty. `tbTestUploaded` records
+  // whether a TB test document is already on file for the applicant.
+  async function createAccountAndProfile(applicant, affil, form, tbTestUploaded = false) {
     const { data: fnData, error: fnErr } = await supabase.functions.invoke('create-volunteer', {
       body: { email: applicant.email, password: 'BFC2025!' },
     })
@@ -3141,7 +3154,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     if (fnData?.error) { msg(fnData.error, 'error'); return null }
 
     const { error: profileErr } = await supabase.from('profiles').insert(
-      buildProfileInsert(fnData.user.id, applicant, affil, form)
+      buildProfileInsert(fnData.user.id, applicant, affil, form, tbTestUploaded)
     )
     if (profileErr) { msg(profileErr.message, 'error'); return null }
     return fnData.user.id
@@ -3151,8 +3164,15 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
   // reuses this and keeps only the onboarding-owned columns (see SYNC_COLUMNS):
   // identity/contact columns are set once here, and the avatar only exists
   // at creation time.
-  function buildProfileInsert(uid, applicant, affil, form) {
+  // `tbTestUploaded` says whether a TB test document is on file for this
+  // applicant — it decides the TB expiration fallback (see tb_exp below).
+  function buildProfileInsert(uid, applicant, affil, form, tbTestUploaded = false) {
     const isProvider = affil === 'provider'
+    // A real expiration date is a "YYYY-MM-DD" string. "N/A" and "expired"
+    // are placeholders used elsewhere for credentials and mean no date here.
+    const tbExpDate = form.tb_exp && form.tb_exp !== 'N/A' && form.tb_exp !== 'expired'
+      ? form.tb_exp
+      : ''
     // profiles has no dedicated columns for educational_background, the raw
     // `skills` text field, or reference contacts — fold them into
     // admin_notes so this info isn't silently dropped when the applicant
@@ -3184,7 +3204,14 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
       bls_exp:     isProvider ? (form.bls_exp     || null) : null,
       dea_exp:     isProvider ? (form.dea_exp     || null) : null,
       ftca_exp:    isProvider ? (form.ftca_exp    || null) : null,
-      tb_exp:      form.tb_exp || (isDocRequired('tb_test', affil, form.default_role) ? null : 'N/A'),
+      // TB expiration: use the date staff entered. With no date, a TB test
+      // document on file means the test exists but its expiry was never
+      // recorded — store null so the profile shows "Not set". With no
+      // document either, the test doesn't apply to this volunteer — "N/A".
+      // The "N/A"/"expired" sentinels are placeholders, not real dates: they
+      // can be carried over from a profile created earlier in onboarding, so
+      // they fall through to the document-based fallback below.
+      tb_exp:      tbExpDate || (tbTestUploaded ? null : 'N/A'),
       admin_notes: [notesDraft || applicant.notes || null, extraInfo || null].filter(Boolean).join('\n\n') || null,
     }
   }
@@ -3216,13 +3243,16 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
       return
     }
     setMovingStage(true)
+    // Read the TB test upload state from the DB so the expiration fallback
+    // reflects the documents actually on file, not a stale local checklist.
+    const tbTestUploaded = await hasUploadedTbTest(applicant.id)
     let uid = applicant.volunteer_id
     if (!uid) {
-      uid = await createAccountAndProfile(applicant, onboardForm.affiliation, onboardForm)
+      uid = await createAccountAndProfile(applicant, onboardForm.affiliation, onboardForm, tbTestUploaded)
       if (!uid) { setMovingStage(false); return }
       if (onVolunteerCreated) onVolunteerCreated()
     }
-    const full = buildProfileInsert(uid, applicant, onboardForm.affiliation, onboardForm)
+    const full = buildProfileInsert(uid, applicant, onboardForm.affiliation, onboardForm, tbTestUploaded)
     const syncPatch = Object.fromEntries(Object.entries(full).filter(([k]) => SYNC_COLUMNS.includes(k)))
     const { error: syncErr } = await supabase.from('profiles').update(syncPatch).eq('id', uid)
     if (syncErr) { msg(`Profile sync failed: ${syncErr.message}`, 'error'); setMovingStage(false); return }
