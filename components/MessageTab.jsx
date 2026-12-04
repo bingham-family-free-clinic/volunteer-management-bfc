@@ -1051,6 +1051,10 @@ export function MessageTab({
   // Bottom offset for the mobile recipients sheet (e.g. above the volunteer
   // BottomNav). Accepts any CSS length; 0 keeps the sheet flush to the bottom.
   sheetBottomOffset = 0,
+  // Inbox filter the tab opens with ('all' | 'unread' | 'direct' | 'role' |
+  // 'everyone' | 'hr'). The volunteer home page passes 'direct' when the
+  // Direct Messages card is tapped. Only read on mount.
+  initialFilter = 'all',
 }) {
   // ── Local state ────────────────────────────────────────────────────────────
   const [rawMessages, setMessages]            = useState([])
@@ -1060,7 +1064,7 @@ export function MessageTab({
   const [readMessageIds, setReadMessageIds]   = useState(new Set())
   const [allUsers, setAllUsers]               = useState(allUsersProp)
   const [lightboxUrl, setLightboxUrl]         = useState(null)
-  const [inboxFilter, setInboxFilter] = useState('all')
+  const [inboxFilter, setInboxFilter] = useState(initialFilter)
   // Thread ids that were unread when the Unread filter was applied. Reading a
   // thread while the filter is active must not make it vanish mid-view, so the
   // filter unions this frozen set with whatever is still currently unread.
