@@ -834,16 +834,16 @@ export default function AdminPage() {
     : isOSSM
     ? [
         ['dashboard', 'Live'], ['schedule', 'Scheduling'], ['waitlist', 'Waitlist'], ['volunteers', 'Volunteers'],
-        ['pipeline', 'Pipeline'], ['shifts', 'Shifts'], ['data', 'Data'], ['callouts', 'Call-Outs'],
+        ['pipeline', 'Pipeline'], ['shifts', 'Shifts'], ['data', 'Data'], ['callouts', 'Substitution Requests'],
       ]
     : isHR
     ? [
         ['dashboard', 'Live'], ['schedule', 'Scheduling'], ['waitlist', 'Waitlist'], ['volunteers', 'Volunteers'],
-        ['pipeline', 'Pipeline'], ['shifts', 'Shifts'], ['data', 'Data'], ['callouts', 'Call-Outs'],
+        ['pipeline', 'Pipeline'], ['shifts', 'Shifts'], ['data', 'Data'], ['callouts', 'Substitution Requests'],
       ]
     : [
         ['dashboard', 'Live'], ['schedule', 'Scheduling'], ['waitlist', 'Waitlist'], ['volunteers', 'Volunteers'], ['providers', 'Providers'],
-        ['pipeline', 'Pipeline'], ['shifts', 'Shifts'], ['callouts', 'Call-Outs'],
+        ['pipeline', 'Pipeline'], ['shifts', 'Shifts'], ['callouts', 'Substitution Requests'],
         ['hours', 'Hours'], ['audit', 'Recent Activity'], ['create', 'Add Volunteer'], ['data', 'Data'], ['training', 'Weekly Training'], ...tasksTabItem,
       ]
 
@@ -1573,7 +1573,7 @@ export default function AdminPage() {
   async function approveCallout(callout) {
     const { error } = await supabase.from('callouts').update({ status: 'approved', is_read: true }).eq('id', callout.id)
     if (error) { showMessage(error.message, 'error'); return }
-    showMessage('Callout approved — shift is now open for coverage', 'success')
+    showMessage('Substitution request approved — shift is now open for coverage', 'success')
     await audit('approved_callout', 'callout', callout.id, callout.profiles?.full_name, `${callout.callout_date} ${callout.shift_time}`)
     patchCallout(callout.id, { status: 'approved', is_read: true })
   }
@@ -1582,7 +1582,7 @@ export default function AdminPage() {
     const callout = callouts.find(c => c.id === id)
     const { error } = await supabase.from('callouts').update({ status: 'denied', is_read: true }).eq('id', id)
     if (error) { showMessage(error.message, 'error'); return }
-    showMessage('Callout denied.', 'success')
+    showMessage('Substitution request denied.', 'success')
     await audit('denied_callout', 'callout', id, callout?.profiles?.full_name, `${callout?.callout_date} ${callout?.shift_time}`)
     patchCallout(id, { status: 'denied', is_read: true })
   }
@@ -1590,7 +1590,7 @@ export default function AdminPage() {
   async function approveCover(req) {
     setApprovingCoverId(req.id)
     const callout = callouts.find(c => c.id === req.callout_id)
-    if (!callout) { showMessage('Callout not found', 'error'); setApprovingCoverId(null); return }
+    if (!callout) { showMessage('Substitution request not found', 'error'); setApprovingCoverId(null); return }
 
     const { error: coverErr } = await supabase.from('callouts').update({ covered_by: req.volunteer_id }).eq('id', req.callout_id)
     if (coverErr) { showMessage(`Approval not saved: ${coverErr.message}`, 'error'); setApprovingCoverId(null); return }
@@ -2309,7 +2309,7 @@ export default function AdminPage() {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '1rem', marginBottom: '1.5rem' }}>
             {[
               { label: 'Not Clocked In',    value: expectedVolunteers.length, warn: expectedVolunteers.length > 0 },
-              { label: 'Pending Call-Outs', value: visibleCallouts.filter(c => !c.status || c.status === 'pending').length, warn: visibleCallouts.filter(c => !c.status || c.status === 'pending').length > 0 },
+              { label: 'Pending Substitution Requests', value: visibleCallouts.filter(c => !c.status || c.status === 'pending').length, warn: visibleCallouts.filter(c => !c.status || c.status === 'pending').length > 0 },
               { label: 'Pending Hours',     value: visiblePendingHours.filter(h => !h.status || h.status === 'pending').length, warn: visiblePendingHours.some(h => !h.status || h.status === 'pending') },
             ].map(s => (
               <div key={s.label} style={{ ...card, textAlign: 'center', borderColor: s.warn ? 'var(--warn)' : 'var(--border)' }}>
@@ -2923,12 +2923,12 @@ export default function AdminPage() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
               <div style={card}>
                 <button onClick={() => setPendingCalloutsOpen(o => !o)} style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'none', border: 'none', cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', padding: 0, marginBottom: pendingCalloutsOpen ? '1.25rem' : 0 }}>
-                  <h2 style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.5rem', margin: 0 }}>Pending Call-Outs</h2>
+                  <h2 style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.5rem', margin: 0 }}>Pending Substitution Requests</h2>
                   <span style={{ color: 'var(--muted)', fontSize: '0.85rem', transform: pendingCalloutsOpen ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform 0.2s', flexShrink: 0 }}>▾</span>
                 </button>
                 {pendingCalloutsOpen && (
                   pendingCallouts.length === 0
-                    ? <p style={{ color: 'var(--muted)', fontSize: '0.9rem' }}>No pending call-outs.</p>
+                    ? <p style={{ color: 'var(--muted)', fontSize: '0.9rem' }}>No pending substitution requests.</p>
                     : <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                         {sortedPendingCallouts.map(c => {
                           const pendingCoverReqs = coverRequests.filter(r => r.callout_id === c.id && r.status === 'pending')

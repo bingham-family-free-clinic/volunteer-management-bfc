@@ -1147,7 +1147,7 @@ function VolunteerPageInner() {
           setMyCallouts(prev =>
             [...prev, data].sort((a, b) => new Date(a.callout_date) - new Date(b.callout_date))
           )
-          showToast('Call-out submitted!', 'success')
+          showToast('Substitution request submitted!', 'success')
           setCalloutDate(''); setCalloutShift(''); setCalloutReason(''); setCalloutRole('')
         }
         return
@@ -1179,7 +1179,7 @@ function VolunteerPageInner() {
         setMyCallouts(prev =>
           [...prev, ...data].sort((a, b) => new Date(a.callout_date) - new Date(b.callout_date))
         )
-        showToast(`${rows.length} call-out${rows.length !== 1 ? 's' : ''} submitted!`, 'success')
+        showToast(`${rows.length} substitution request${rows.length !== 1 ? 's' : ''} submitted!`, 'success')
         setCalloutStartDate(''); setCalloutEndDate(''); setCalloutReason('')
       }
     } finally {
@@ -1189,7 +1189,7 @@ function VolunteerPageInner() {
 
   async function handleCancelCallout(calloutId) {
     const ok = await confirmAction({
-      label: 'Delete Call-out?',
+      label: 'Delete Substitution Request?',
       confirmText: 'yes',
       cancelText: 'no',
       danger: true,
@@ -1201,7 +1201,7 @@ function VolunteerPageInner() {
       .eq('id', calloutId)
     if (error) showToast(error.message, 'error')
     else {
-      showToast('Call-out cancelled.', 'success')
+      showToast('Substitution request cancelled.', 'success')
       setMyCallouts(prev => prev.filter(c => c.id !== calloutId));
     }
   }
@@ -1313,7 +1313,7 @@ function VolunteerPageInner() {
   const TABS = [
     ['clock', 'Clock'],
     ['schedule', 'Schedule'],
-    ['callout', 'Call-Out'],
+    ['callout', 'Substitution Requests'],
     ['messages', 'Messages'],
     ...(TASK_TEAMS.includes(profile?.default_role) ? [['tasks', 'Tasks']] : []),
     ['account', 'Account'],
@@ -1327,7 +1327,7 @@ function VolunteerPageInner() {
       key === 'feedback' && surveyOpen && !surveySubmitted ? 1 : 0
   }
 
-  // Sidebar nav order: Call-Out, Tasks, then everything else, then Account last.
+  // Sidebar nav order: Substitution Requests, Tasks, then everything else, then Account last.
   // (Switch View and Sign out are rendered separately, pinned to top/bottom.)
   const sidebarNavItems = (() => {
     const byKey = key => TABS.find(([k]) => k === key)
@@ -1618,7 +1618,7 @@ function VolunteerPageInner() {
             {MyCallouts.length > 0 && (
               <div style={S.card}>
                 <h2 style={{ fontWeight: 600, marginBottom: '1.25rem' }}>
-                  Active Call-Outs
+                  Active Substitution Requests
                 </h2>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
@@ -1783,7 +1783,7 @@ function VolunteerPageInner() {
         {tab === 'callout' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             <div style={S.card}>
-              <h2 style={{ fontWeight: 600, marginBottom: '1.25rem' }}>Submit a Call-Out</h2>
+              <h2 style={{ fontWeight: 600, marginBottom: '1.25rem' }}>Submit a Substitution Request</h2>
               <form onSubmit={handleCallout} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                 <div>
                   <label style={S.label}>Type</label>
@@ -1827,10 +1827,10 @@ function VolunteerPageInner() {
                     <div><label style={S.label}>From</label><input type="date" value={calloutStartDate} onChange={e => setCalloutStartDate(e.target.value)} required style={S.input} /></div>
                     <div><label style={S.label}>To</label><input type="date" value={calloutEndDate} onChange={e => setCalloutEndDate(e.target.value)} required style={S.input} /></div>
                   </div>
-                  <p style={{ fontSize: '0.82rem', color: 'var(--muted)', lineHeight: 1.5 }}>A call-out will be submitted for each of your scheduled shifts within this range. Weekends are skipped automatically.</p>
+                  <p style={{ fontSize: '0.82rem', color: 'var(--muted)', lineHeight: 1.5 }}>A substitution request will be submitted for each of your scheduled shifts within this range. Weekends are skipped automatically.</p>
                 </>}
                 <div><label style={S.label}>Reason <span style={{ color: 'var(--accent)' }}>*</span></label><textarea ref={calloutReasonRef} value={calloutReason} onChange={e => setCalloutReason(e.target.value)} rows={4} placeholder="Let the team know why..." required style={{ ...S.input, resize: calloutFieldSizingSupported ? 'none' : 'vertical', overflowY: 'auto', overflowX: 'hidden', fieldSizing: 'content', minBlockSize: '4lh' }} /></div>
-                <button type="submit" disabled={calloutSubmitDisabled || calloutSubmitting} style={{ padding: '0.85rem', background: 'var(--accent)', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: (calloutSubmitDisabled || calloutSubmitting) ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', opacity: (calloutSubmitDisabled || calloutSubmitting) ? 0.5 : 1 }}>{calloutSubmitting ? 'Submitting…' : 'Submit Call-Out'}</button>
+                <button type="submit" disabled={calloutSubmitDisabled || calloutSubmitting} style={{ padding: '0.85rem', background: 'var(--accent)', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: (calloutSubmitDisabled || calloutSubmitting) ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', opacity: (calloutSubmitDisabled || calloutSubmitting) ? 0.5 : 1 }}>{calloutSubmitting ? 'Submitting…' : 'Submit Substitution Request'}</button>
               </form>
             </div>
 

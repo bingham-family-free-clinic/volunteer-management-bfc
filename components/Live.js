@@ -172,14 +172,14 @@ export default function Live({ schedule, callouts, activeShifts, volunteers, onO
         )}
       </div>
 
-      {/* ── Today's call-outs ────────────────────────────────────────────── */}
+      {/* ── Today's substitution requests ──────────────────────────────────── */}
       {(() => {
         const todaysCallouts = callouts.filter(c => c.callout_date === todayMtn && c.status !== 'denied')
         if (todaysCallouts.length === 0) return null
         return (
           <div style={card}>
             <h2 style={{ fontWeight: 600, marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              <span>Today's Call-Outs</span>
+              <span>Today's Substitution Requests</span>
               <span style={{ padding: '0.15rem 0.55rem', background: 'rgba(96,165,250,0.12)', color: '#60a5fa', borderRadius: '100px', fontSize: '0.8rem', fontWeight: 600, border: '1px solid rgba(96,165,250,0.3)' }}>
                 {todaysCallouts.length}
               </span>
