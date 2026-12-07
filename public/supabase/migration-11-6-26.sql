@@ -1,4 +1,4 @@
-create type public.training_qualification_status as enum ('Not Trained', 'Training', 'Trained', 'HighHourTrained', 'Trainer');
+create type public.training_qualification_status as enum ('Training', 'Trained', 'HighHourTrained', 'Trainer');
 
 create table public.person_role_qualifications (
   person_id uuid not null default gen_random_uuid (),
@@ -10,7 +10,7 @@ create table public.person_role_qualifications (
 ) TABLESPACE pg_default;
 
 -- Training provisions now have a coulmn for connecting a trainee's schedule to who is training them (for that particular shift).
-alter table public.person_role_qualifications
+alter table public.schedule
 add coulmn being_trained_by uuid;
 
 create table public.volunteer_role_trainings (
@@ -20,10 +20,10 @@ create table public.volunteer_role_trainings (
   created_at timestamp with time zone not null default now(),
   role text null,
   roleoverview text[] null,
-  trainer_roleoverview text[] null,
   trainee_material text null,
-  trainer_material text null,
   updated_at timestamp with time zone null,
+  trainer_roleoverview text[] null,
+  trainer_material text null,
   constraint volunteer_role_trainings_pkey primary key (id),
   constraint volunteer_role_trainings_created_by_fkey foreign KEY (created_by) references profiles (id) on update CASCADE,
   constraint volunteer_role_trainings_updated_by_fkey foreign KEY (updated_by) references profiles (id) on update CASCADE

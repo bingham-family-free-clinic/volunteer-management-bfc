@@ -1504,7 +1504,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
   )
   const staffingWaitlistCounts = useMemo(
     () => computeWaitlistRoleCounts(staffingWaitlist),
-    [staffingWaitlist]
+    [staffingnWaitlist]
   )
 
   // ── Parking pass PDF message listener ─────────────────────────────────────
