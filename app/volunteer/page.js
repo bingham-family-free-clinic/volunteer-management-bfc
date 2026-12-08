@@ -1966,8 +1966,11 @@ function VolunteerPageInner() {
                     key: 'training',
                     icon: icons.training,
                     label: 'Training',
-                    badge: trainingBadgeText && (
-                      <span style={pill('rgba(2,65,107,0.12)', 'var(--accent)')}>{trainingBadgeText}</span>
+                    badge: trainingAvailable && !trainingAcknowledged && (
+                      <span
+                        aria-label="Weekly training incomplete"
+                        style={{ width: '10px', height: '10px', borderRadius: '50%', background: '#2563eb', flexShrink: 0, marginTop: '0.1rem' }}
+                      />
                     ),
                     onClick: () => trainingAvailable ? setTab('training') : showToast('No weekly training is posted this week.', 'success'),
                   })}
