@@ -1969,7 +1969,7 @@ function VolunteerPageInner() {
                     badge: trainingAvailable && !trainingAcknowledged && (
                       <span
                         aria-label="Weekly training incomplete"
-                        style={{ width: '10px', height: '10px', borderRadius: '50%', background: '#2563eb', flexShrink: 0, marginTop: '0.1rem' }}
+                        style={{ width: '10px', height: '10px', borderRadius: '50%', background: '#02416b', flexShrink: 0, marginTop: '0.1rem' }}
                       />
                     ),
                     onClick: () => trainingAvailable ? setTab('training') : showToast('No weekly training is posted this week.', 'success'),
