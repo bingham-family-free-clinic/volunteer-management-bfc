@@ -1591,7 +1591,7 @@ function AffiliationExtras({ onboardForm, setOnboardForm, labelStyle, inputStyle
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
+export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpenVolunteer }) {
 
   // ── Confirmation modal hook (lib/ConfirmDialog) ─────────────────────────
   const confirmAction = useConfirm()
@@ -3561,6 +3561,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     onAttach,
     footer = null,
     emptyLabel = 'Stored document is empty — no files inside.',
+    singleFile = false,   // only one file allowed; hide "+ Attach File" once it exists
   }) {
     const ref = useRef(null)
 
@@ -3574,7 +3575,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginTop: '0.4rem' }}>
         <input ref={ref}
                type="file"
-               multiple
+               multiple={!singleFile}
                accept={accept}
                style={{ display: 'none' }}
                onChange={e => {
@@ -3630,9 +3631,11 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
         })}
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <button type="button" onClick={() => ref.current?.click()} disabled={busy} style={attachBtn(busy)}>
-            {uploading ? 'Uploading...' : '+ Attach File'}
-          </button>
+          {!(singleFile && files.length > 0) && (
+            <button type="button" onClick={() => ref.current?.click()} disabled={busy} style={attachBtn(busy)}>
+              {uploading ? 'Uploading...' : '+ Attach File'}
+            </button>
+          )}
           {footer}
         </div>
       </div>
@@ -3659,6 +3662,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
         onRemoveFile={name => handleRemoveFile(applicantId, item, name)}
         onClearStale={() => handleClearBrokenFile(applicantId, item)}
         onAttach={picked => handleFileUpload(applicantId, item, picked)}
+        singleFile={item.key === 'profile_picture'}
         footer={item.key === 'tb_test' && (
           <>
             <span style={{ fontSize: '0.67rem', color: 'var(--muted)', fontFamily: 'DM Sans, sans-serif' }}>Expiration Date:</span>
@@ -4287,8 +4291,14 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
                     return (
                       <>
                         <div
-                          onClick={() => { if (!isUploading) document.getElementById(inputId)?.click() }}
-                          title={photoUrl ? 'Click to replace photo' : 'Click to upload photo'}
+                          onClick={() => {
+                            if (isUploading) return
+                            // A picture on file is not re-uploaded from here — it
+                            // opens the volunteer's full profile instead.
+                            if (photoUrl) onOpenVolunteer?.(a.volunteer_id)
+                            else document.getElementById(inputId)?.click()
+                          }}
+                          title={photoUrl ? 'View profile' : 'Click to upload photo'}
                           style={{ position: 'relative', width: 38, height: 38, borderRadius: '50%', background: C.primary + '22', border: `2px solid ${C.blue}55`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '1rem', color: C.blue, overflow: 'hidden', cursor: 'pointer', flexShrink: 0 }}
                         >
                           {isUploading
@@ -4297,11 +4307,6 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
                               ? <img src={photoUrl} alt={a.full_name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                               : <span>{a.full_name?.charAt(0)}</span>
                           }
-                          {photoUrl && !isUploading && (
-                            <div style={{ position: 'absolute', bottom: 0, right: 0, width: 14, height: 14, borderRadius: '50%', background: C.blue, display: 'flex', alignItems: 'center', justifyContent: 'center', border: '2px solid var(--surface)' }}>
-                              <span style={{ fontSize: '0.45rem', color: '#fff' }}>✎</span>
-                            </div>
-                          )}
                         </div>
                         <input
                           id={inputId}

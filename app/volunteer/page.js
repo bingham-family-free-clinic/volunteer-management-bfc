@@ -3056,7 +3056,7 @@ function VolunteerPageInner() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
 
             {/* Profile summary */}
-            <div style={{ display: 'flex', alignItems: 'flex-end', gap: '1.25rem' }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '1.25rem' }}>
               <div
                 role="button"
                 tabIndex={0}
@@ -3118,8 +3118,8 @@ function VolunteerPageInner() {
                   e.target.value = ''
                 }}
               />
-              <div style={{ paddingBottom: '0.15rem' }}>
-                <p style={{ fontSize: '1.6rem', fontWeight: 600, color: 'var(--text)', lineHeight: 1.1 }}>{profile?.full_name || '—'}</p>
+              <div>
+                <p style={{ fontSize: '1.6rem', fontWeight: 600, color: 'var(--text)', lineHeight: 1 }}>{profile?.full_name || '—'}</p>
               </div>
             </div>
 

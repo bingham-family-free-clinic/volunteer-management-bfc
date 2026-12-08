@@ -2912,7 +2912,7 @@ export default function AdminPage() {
         )}
 
         {/* ── PIPELINE ──────────────────────────────────────────────────────── */}
-        {tab === 'pipeline' && <Pipeline supabase={supabase} profile={profile} onVolunteerCreated={() => loadVolunteers()} />}
+        {tab === 'pipeline' && <Pipeline supabase={supabase} profile={profile} onVolunteerCreated={() => loadVolunteers()} onOpenVolunteer={(volunteerId) => { const v = volunteers.find(x => x.id === volunteerId); if (v) openVolunteer(v) }} />}
 
         {/* ── SHIFTS TAB ────────────────────────────────────────────────────── */}
         {tab === 'shifts' && (
