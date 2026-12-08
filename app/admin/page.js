@@ -6,6 +6,7 @@ import { useConfirm } from '../../lib/ConfirmDialog'
 import { SHIFTS, ROLES, getRoleCapacity, SCHOOLS, MAJORS, ACTION_LABELS, ACTION_COLORS, AFFILIATION_LABELS, MAX_FILE_SIZE } from '../../lib/constants'
 import { getMountainNow, getMountainLabel, asUTC, formatMountain, formatDateMountain, formatDateTime, toMountainInputValue, fromMountainInputValue } from '../../lib/timeUtils'
 import { getInboxMessages, parseGroupMemberIds } from '../../lib/messageUtils'
+import { squareImage } from '../../lib/imageUtils'
 import DataDashboard from '../../components/DataDashboard'
 import ClinicOpenings from '../../components/ClinicOpenings'
 import Pipeline from '../../components/Pipeline'
@@ -818,6 +819,7 @@ export default function AdminPage() {
   const [profilePhotoUrl, setProfilePhotoUrl]         = useState(null)
   const [profilePhotoLoading, setProfilePhotoLoading] = useState(false)
   const [uploadingPhoto, setUploadingPhoto]           = useState(false)
+  const [profilePhotoHover, setProfilePhotoHover]     = useState(false)
   const photoInputRef = useRef(null)
 
   // ── Stable style objects ────────────────────────────────────────────────────
@@ -1255,30 +1257,6 @@ export default function AdminPage() {
 
   // ── Profile photo helpers ───────────────────────────────────────────────────
 
-  // Compress image to ≤200 KB JPEG before upload to minimise storage/egress
-  async function compressImage(file, maxDim = 480, quality = 0.75) {
-    return new Promise((resolve, reject) => {
-      const img = new Image()
-      const url = URL.createObjectURL(file)
-      img.onload = () => {
-        URL.revokeObjectURL(url)
-        let { width, height } = img
-        if (width > maxDim || height > maxDim) {
-          const scale = maxDim / Math.max(width, height)
-          width  = Math.round(width  * scale)
-          height = Math.round(height * scale)
-        }
-        const canvas = document.createElement('canvas')
-        canvas.width = width; canvas.height = height
-        const ctx = canvas.getContext('2d')
-        ctx.drawImage(img, 0, 0, width, height)
-        canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Canvas toBlob failed')), 'image/jpeg', quality)
-      }
-      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Image load failed')) }
-      img.src = url
-    })
-  }
-
   // Fetch a short-lived signed URL for a volunteer's avatar (called lazily on profile open)
   async function loadProfilePhoto(avatarPath) {
     if (!avatarPath) { setProfilePhotoUrl(null); return }
@@ -1292,9 +1270,8 @@ export default function AdminPage() {
     if (!file || !selectedVolunteer) return
     setUploadingPhoto(true)
     try {
-      const compressed = await compressImage(file)
-      const ext  = 'jpg'
-      const path = `${selectedVolunteer.id}/avatar.${ext}`
+      const compressed = await squareImage(file)
+      const path = `${selectedVolunteer.id}/avatar.jpg`
       const { error: uploadErr } = await supabase.storage
         .from('avatars')
         .upload(path, compressed, { contentType: 'image/jpeg', upsert: true })
@@ -2683,11 +2660,21 @@ export default function AdminPage() {
             <button onClick={() => setSelectedVolunteer(null)} style={{ background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: '0.875rem', marginBottom: '1.25rem', padding: 0, fontFamily: 'DM Sans, sans-serif' }}>← Back</button>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                {/* Profile photo: click to view full size or to upload */}
+                {/* Profile photo: clicking always opens the file picker */}
                 <div
-                  onClick={() => { if (profilePhotoUrl) { setLightboxUrl(profilePhotoUrl) } else { photoInputRef.current?.click() } }}
-                  title={profilePhotoUrl ? 'Click to view full size' : 'Click to upload photo'}
-                  style={{ position: 'relative', width: '52px', height: '52px', borderRadius: '50%', background: 'var(--bg)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '1.3rem', color: 'var(--accent)', border: '2px solid var(--accent)', overflow: 'hidden', cursor: 'pointer', flexShrink: 0 }}>
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => { if (!uploadingPhoto) photoInputRef.current?.click() }}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      if (!uploadingPhoto) photoInputRef.current?.click()
+                    }
+                  }}
+                  onMouseEnter={() => setProfilePhotoHover(true)}
+                  onMouseLeave={() => setProfilePhotoHover(false)}
+                  title="Change profile picture"
+                  style={{ position: 'relative', width: '73px', height: '73px', borderRadius: '50%', background: 'var(--bg)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '1.8rem', color: 'var(--accent)', overflow: 'hidden', cursor: uploadingPhoto ? 'default' : 'pointer', flexShrink: 0 }}>
                   {profilePhotoLoading || uploadingPhoto ? (
                     <span style={{ fontSize: '0.7rem', color: 'var(--muted)' }}>…</span>
                   ) : profilePhotoUrl ? (
@@ -2695,13 +2682,23 @@ export default function AdminPage() {
                   ) : (
                     <span>{selectedVolunteer.full_name?.charAt(0)}</span>
                   )}
-                  {/* Replace-photo button shown when a photo already exists */}
-                  {profilePhotoUrl && !uploadingPhoto && (
-                    <div onClick={e => { e.stopPropagation(); photoInputRef.current?.click() }} title="Replace photo"
-                      style={{ position: 'absolute', bottom: 0, right: 0, width: '18px', height: '18px', borderRadius: '50%', background: 'var(--accent)', display: 'flex', alignItems: 'center', justifyContent: 'center', border: '2px solid var(--bg)', cursor: 'pointer' }}>
-                      <span style={{ fontSize: '0.55rem', color: '#fff' }}>✎</span>
-                    </div>
-                  )}
+                  <div style={{
+                    position: 'absolute', inset: 0,
+                    background: 'rgba(55, 65, 81, 0.6)',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    opacity: uploadingPhoto || profilePhotoHover ? 1 : 0,
+                    transition: 'opacity 0.15s ease',
+                    pointerEvents: 'none',
+                  }}>
+                    {uploadingPhoto ? (
+                      <span style={{ color: '#e5e7eb', fontSize: '0.7rem', fontWeight: 600 }}>Uploading…</span>
+                    ) : (
+                      <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#e5e7eb" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M12 20h9" />
+                        <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                      </svg>
+                    )}
+                  </div>
                 </div>
                 <input ref={photoInputRef} type="file" accept="image/*" style={{ display: 'none' }}
                   onChange={e => { const f = e.target.files?.[0]; if (f) handleProfilePhotoUpload(f); e.target.value = '' }} />

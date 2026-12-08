@@ -12,6 +12,7 @@ import {
   getRequiredDocKeys,
   hasSavedOnboardingPrefs,
 } from '../lib/onboardingDocs'
+import { squareImage } from '../lib/imageUtils'
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -221,14 +222,14 @@ async function copyOnboardingProfilePicture(supabase, applicantId, volunteerId) 
   const images = files.filter(f => f.data && /^image\//.test(mimeForFileName(f.name)))
   if (images.length === 0) return null
 
-  const photo = images[images.length - 1]
-  const ext   = (String(photo.name).split('.').pop() || 'jpg').toLowerCase()
-  const path  = `${volunteerId}/avatar.${ext}`
+  const photo      = images[images.length - 1]
+  const compressed = await squareImage(photo.data)
+  const path       = `${volunteerId}/avatar.jpg`
   const { error: uploadError } = await supabase.storage
     .from(AVATAR_BUCKET)
-    .upload(path, photo.data, {
+    .upload(path, compressed, {
       upsert: true,
-      contentType: mimeForFileName(photo.name),
+      contentType: 'image/jpeg',
       cacheControl: '3600',
     })
   if (uploadError) throw uploadError
@@ -2952,7 +2953,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     if (!file) return
     setRecentPhotoUploading(applicantId)
     try {
-      const compressed = await compressImage(file)
+      const compressed = await squareImage(file)
       const path = `${applicantId}/avatar.jpg`
       const { error: upErr } = await supabase.storage
         .from('avatars')
@@ -2999,34 +3000,11 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
 
   // ─── Applicant photo helpers ──────────────────────────────────────────────
 
-  async function compressImage(file, maxDim = 480, quality = 0.75) {
-    return new Promise((resolve, reject) => {
-      const img = new Image()
-      const url = URL.createObjectURL(file)
-      img.onload = () => {
-        URL.revokeObjectURL(url)
-        let { width, height } = img
-        if (width > maxDim || height > maxDim) {
-          const scale = maxDim / Math.max(width, height)
-          width  = Math.round(width  * scale)
-          height = Math.round(height * scale)
-        }
-        const canvas = document.createElement('canvas')
-        canvas.width = width; canvas.height = height
-        const ctx = canvas.getContext('2d')
-        ctx.drawImage(img, 0, 0, width, height)
-        canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Canvas toBlob failed')), 'image/jpeg', quality)
-      }
-      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Image load failed')) }
-      img.src = url
-    })
-  }
-
   async function handleApplicantPhotoUpload(file) {
     if (!file || !selected) return
     setUploadingApplicantPhoto(true)
     try {
-      const compressed = await compressImage(file)
+      const compressed = await squareImage(file)
       const path = `${selected.id}/avatar.jpg`
       const { error: upErr } = await supabase.storage
         .from('avatars')

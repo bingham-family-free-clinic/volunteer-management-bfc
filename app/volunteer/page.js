@@ -7,6 +7,7 @@ import { DAYS, SHIFTS, ROLES, MAX_FILE_SIZE, SCHOOLS, MAJORS, AFFILIATION_OPTION
 import { ONBOARDING_DOCS, ONBOARDING_UPLOAD_DOCS, ONBOARDING_FORM_DOCS, getRequiredDocKeys, hasSavedOnboardingPrefs, isDocNotNeeded, isDocOptional } from '../../lib/onboardingDocs'
 import { formatDate, formatTime, asUTC } from '../../lib/timeUtils'
 import { getInboxMessages, parseGroupMemberIds } from '../../lib/messageUtils'
+import { squareImage } from '../../lib/imageUtils'
 import { MessageCard } from '../../components/MessageCard'
 import { subscribeToPush, unsubscribeFromPush } from '../../lib/pushNotifications.js'
 import { SubmitHoursPanel } from '../../components/SubmitHoursPanel'
@@ -1996,11 +1997,11 @@ function VolunteerPageInner() {
     }
     setAvatarUploading(true)
     try {
-      const ext = (file.name.split('.').pop() || 'jpg').toLowerCase()
-      const path = `${user.id}/avatar.${ext}`
+      const compressed = await squareImage(file)
+      const path = `${user.id}/avatar.jpg`
       const { error: uploadErr } = await supabase.storage
         .from('avatars')
-        .upload(path, file, { upsert: true, contentType: file.type, cacheControl: '3600' })
+        .upload(path, compressed, { upsert: true, contentType: 'image/jpeg', cacheControl: '3600' })
       if (uploadErr) throw uploadErr
 
       const { error: dbErr } = await supabase
