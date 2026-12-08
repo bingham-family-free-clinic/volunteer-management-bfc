@@ -2674,7 +2674,7 @@ export default function AdminPage() {
                   onMouseEnter={() => setProfilePhotoHover(true)}
                   onMouseLeave={() => setProfilePhotoHover(false)}
                   title="Change profile picture"
-                  style={{ position: 'relative', width: '73px', height: '73px', borderRadius: '50%', background: 'var(--bg)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '1.8rem', color: 'var(--accent)', overflow: 'hidden', cursor: uploadingPhoto ? 'default' : 'pointer', flexShrink: 0 }}>
+                  style={{ position: 'relative', width: '73px', height: '73px', borderRadius: '50%', background: 'var(--bg)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '1.8rem', color: 'var(--accent)', border: '2px solid var(--accent)', overflow: 'hidden', cursor: uploadingPhoto ? 'default' : 'pointer', flexShrink: 0 }}>
                   {profilePhotoLoading || uploadingPhoto ? (
                     <span style={{ fontSize: '0.7rem', color: 'var(--muted)' }}>…</span>
                   ) : profilePhotoUrl ? (
@@ -2693,7 +2693,7 @@ export default function AdminPage() {
                     {uploadingPhoto ? (
                       <span style={{ color: '#e5e7eb', fontSize: '0.7rem', fontWeight: 600 }}>Uploading…</span>
                     ) : (
-                      <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#e5e7eb" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#e5e7eb" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                         <path d="M12 20h9" />
                         <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z" />
                       </svg>
