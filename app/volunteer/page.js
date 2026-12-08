@@ -1961,7 +1961,7 @@ function VolunteerPageInner() {
                 <p style={{ fontWeight: 700, fontSize: '0.95rem', color: 'var(--text)', marginBottom: '0.6rem' }}>Quick Actions</p>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
                   {quickTile({ key: 'schedule', icon: icons.calendar, label: 'Schedule', onClick: () => handleTabChange('schedule') })}
-                  {quickTile({ key: 'callout', icon: icons.callout, label: 'Call out', onClick: () => handleTabChange('callout') })}
+                  {quickTile({ key: 'callout', icon: icons.callout, label: 'Substitution Request', onClick: () => handleTabChange('callout') })}
                   {quickTile({
                     key: 'training',
                     icon: icons.training,
@@ -2386,7 +2386,7 @@ function VolunteerPageInner() {
                                     {c.openings} opening{c.openings === 1 ? '' : 's'} available
                                 </span>
                             )}
-                            <p style={{ color: 'var(--muted)', fontSize: '0.82rem', textTransform: 'capitalize' }}>{c.day_of_week}{c.role ? ` · ${c.role}` : ''}{c.profiles?.full_name ? ` · ${c.profiles.full_name} calling out` : ''}</p>
+                            <p style={{ color: 'var(--muted)', fontSize: '0.82rem', textTransform: 'capitalize' }}>{c.day_of_week}{c.role ? ` · ${c.role}` : ''}{c.profiles?.full_name ? ` · ${c.profiles.full_name} requested a substitution` : ''}</p>
                         </div>
                         {isApproved
                           ? <span style={{ fontSize: '0.8rem', padding: '0.25rem 0.7rem', borderRadius: '100px', background: 'rgba(74,222,128,0.12)', color: 'var(--accent)', border: '1px solid rgba(74,222,128,0.3)', fontWeight: 600 }}>✓ You're covering</span>
