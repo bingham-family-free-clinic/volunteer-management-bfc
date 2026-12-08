@@ -199,6 +199,49 @@ async function readStoredFiles(supabase, bucket, path, volunteerFlagged, withDat
   return files
 }
 
+// Copies the onboarding "Profile Picture" document into the applicant's real
+// avatar slot (avatars bucket + profiles.avatar_url). Newest uploads are
+// appended to the document archive, so the last image is the one to use.
+// Returns the stored avatar path, or null when there is no picture on file.
+async function copyOnboardingProfilePicture(supabase, applicantId, volunteerId) {
+  const doc = ONBOARDING_DOCS.find(d => d.key === 'profile_picture')
+  if (!doc?.bucket || !doc?.urlKey || !volunteerId) return null
+
+  const { data, error } = await supabase
+    .from('onboarding_checklists')
+    .select(doc.urlKey)
+    .eq('applicant_id', applicantId)
+    .maybeSingle()
+  if (error) throw error
+
+  const storedPath = data?.[doc.urlKey]
+  if (!storedPath) return null
+
+  const files  = await readStoredFiles(supabase, doc.bucket, storedPath, false, true)
+  const images = files.filter(f => f.data && /^image\//.test(mimeForFileName(f.name)))
+  if (images.length === 0) return null
+
+  const photo = images[images.length - 1]
+  const ext   = (String(photo.name).split('.').pop() || 'jpg').toLowerCase()
+  const path  = `${volunteerId}/avatar.${ext}`
+  const { error: uploadError } = await supabase.storage
+    .from(AVATAR_BUCKET)
+    .upload(path, photo.data, {
+      upsert: true,
+      contentType: mimeForFileName(photo.name),
+      cacheControl: '3600',
+    })
+  if (uploadError) throw uploadError
+
+  const { error: dbError } = await supabase
+    .from('profiles')
+    .update({ avatar_url: path })
+    .eq('id', volunteerId)
+  if (dbError) throw dbError
+
+  return path
+}
+
 // Pulls one file out of the stored document (for opening it in a tab).
 async function extractStoredFile(supabase, bucket, path, fileName) {
   const blob = await fetchStoredBlob(supabase, bucket, path)
@@ -239,6 +282,9 @@ const TOTAL_STEPS = 3
 // those are stored as a zip, with volunteer_applications.resume_url pointing
 // at it, exactly like the other onboarding documents.
 const RESUME_BUCKET = 'resumes'
+
+// Bucket holding a volunteer's real (displayed) profile picture.
+const AVATAR_BUCKET = 'avatars'
 
 // ─── Preparedness scoring ─────────────────────────────────────────────────────
 // Hard-coded 100-pt "preparedness" score for each of the six scored roles,
@@ -2284,6 +2330,16 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
       return
     }
 
+    // Carry the onboarding profile picture over to their real avatar. This is
+    // best-effort: a storage failure must not undo the completed waitlist move.
+    let avatarCopyError = null
+    try {
+      await copyOnboardingProfilePicture(supabase, applicant.id, applicant.volunteer_id)
+    } catch (e) {
+      avatarCopyError = e
+      console.warn('Could not copy onboarding profile picture:', e)
+    }
+
     await audit(
       waitlistErr ? 'moved_to_waitlist_stage_only' : 'moved_to_waitlist',
       'volunteer', applicant.volunteer_id, applicant.full_name,
@@ -2292,6 +2348,9 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
         : `preferred_roles: ${preferred_roles.join(', ') || 'none'}`
     )
     if (!waitlistErr) msg(`${applicant.full_name} moved to the waitlist`)
+    if (avatarCopyError) {
+      msg(`Waitlist move complete, but the onboarding profile picture could not be copied: ${await describeStorageError(avatarCopyError)}`, 'error')
+    }
 
     setSelected(null)
     await loadAll()

@@ -878,6 +878,12 @@ function VolunteerPageInner() {
    const [tab, setTab]         = useState('clock')
    const [messageId, setMessageId] = useState(null)
 
+  // ── Profile picture state ─────────────────────────────────────────────────
+  const [avatarUrl, setAvatarUrl] = useState(null)
+  const [avatarUploading, setAvatarUploading] = useState(false)
+  const [avatarHover, setAvatarHover] = useState(false)
+  const avatarInputRef = useRef(null)
+
   // ── Clock tab state ───────────────────────────────────────────────────────
   const [activeShift, setActiveShift]   = useState(null)
   const [clockLoading, setClockLoading] = useState(false)
@@ -1008,6 +1014,18 @@ function VolunteerPageInner() {
     checkTraining()
     return () => { cancelled = true }
   }, [user, trainingWeekStart])
+
+
+  // Load a short-lived signed URL for the volunteer's profile picture.
+  useEffect(() => {
+    let cancelled = false
+    const path = profile?.avatar_url
+    if (!path) { setAvatarUrl(null); return }
+    supabase.storage.from('avatars').createSignedUrl(path, 3600).then(({ data }) => {
+      if (!cancelled) setAvatarUrl(data?.signedUrl || null)
+    })
+    return () => { cancelled = true }
+  }, [profile?.avatar_url])
 
 
   // Note: the survey is now fully anonymous — no user_id is ever recorded,
@@ -1252,7 +1270,7 @@ function VolunteerPageInner() {
 
     const { data: profileData } = await supabase
       .from('profiles')
-      .select('id, full_name, role, default_role, affiliation, team, license_exp, bls_exp, dea_exp, tb_exp, trained_roles')
+      .select('id, full_name, role, default_role, affiliation, team, license_exp, bls_exp, dea_exp, tb_exp, trained_roles, avatar_url')
       .eq('id', user.id)
       .single()
     setProfile(profileData)
@@ -1970,6 +1988,38 @@ function VolunteerPageInner() {
     showToast('TB expiration updated!', 'success')
   }
 
+  async function handleAvatarUpload(file) {
+    if (!file || !user) return
+    if (file.size > MAX_FILE_SIZE) {
+      showToast('Image is larger than 5 MB', 'error')
+      return
+    }
+    setAvatarUploading(true)
+    try {
+      const ext = (file.name.split('.').pop() || 'jpg').toLowerCase()
+      const path = `${user.id}/avatar.${ext}`
+      const { error: uploadErr } = await supabase.storage
+        .from('avatars')
+        .upload(path, file, { upsert: true, contentType: file.type, cacheControl: '3600' })
+      if (uploadErr) throw uploadErr
+
+      const { error: dbErr } = await supabase
+        .from('profiles')
+        .update({ avatar_url: path })
+        .eq('id', user.id)
+      if (dbErr) throw dbErr
+
+      const { data } = await supabase.storage.from('avatars').createSignedUrl(path, 3600)
+      setAvatarUrl(data?.signedUrl || null)
+      setProfile(prev => prev ? { ...prev, avatar_url: path } : prev)
+      showToast('Profile picture updated!', 'success')
+    } catch (e) {
+      showToast(e.message || 'Could not update profile picture', 'error')
+    } finally {
+      setAvatarUploading(false)
+    }
+  }
+
   async function handleSaveCreds(e) {
     e.preventDefault()
     setSavingCreds(true)
@@ -1985,7 +2035,7 @@ function VolunteerPageInner() {
       showToast('Credentials updated!', 'success')
       const { data: fresh } = await supabase
         .from('profiles')
-        .select('id, full_name, role, default_role, affiliation, license_exp, bls_exp, dea_exp, tb_exp')
+        .select('id, full_name, role, default_role, affiliation, license_exp, bls_exp, dea_exp, tb_exp, avatar_url')
         .eq('id', user.id)
         .single()
       setProfile(fresh)
@@ -3003,6 +3053,74 @@ function VolunteerPageInner() {
         {/* ── ACCOUNT TAB ─────────────────────────────────────────────────── */}
         {tab === 'account' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+
+            {/* Profile summary */}
+            <div style={{ ...S.card, padding: '1.25rem', display: 'flex', alignItems: 'center', gap: '1.25rem' }}>
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={() => { if (!avatarUploading) avatarInputRef.current?.click() }}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!avatarUploading) avatarInputRef.current?.click() }
+                }}
+                onMouseEnter={() => setAvatarHover(true)}
+                onMouseLeave={() => setAvatarHover(false)}
+                title="Change profile picture"
+                style={{
+                  position: 'relative',
+                  width: 'clamp(72px, 20vw, 100px)',
+                  height: 'clamp(72px, 20vw, 100px)',
+                  borderRadius: '50%',
+                  overflow: 'hidden',
+                  flexShrink: 0,
+                  background: 'var(--bg)',
+                  border: '2px solid var(--accent)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: avatarUploading ? 'default' : 'pointer',
+                  fontWeight: 700,
+                  fontSize: '2rem',
+                  color: 'var(--accent)',
+                }}
+              >
+                {avatarUrl
+                  ? <img src={avatarUrl} alt={profile?.full_name || 'Profile picture'} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                  : <span>{profile?.full_name?.charAt(0)?.toUpperCase() || '?'}</span>}
+
+                <div style={{
+                  position: 'absolute', inset: 0,
+                  background: 'rgba(55, 65, 81, 0.6)',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  opacity: avatarUploading || avatarHover ? 1 : 0,
+                  transition: 'opacity 0.15s ease',
+                  pointerEvents: 'none',
+                }}>
+                  {avatarUploading ? (
+                    <span style={{ color: '#e5e7eb', fontSize: '0.7rem', fontWeight: 600 }}>Uploading…</span>
+                  ) : (
+                    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#e5e7eb" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M12 20h9" />
+                      <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                    </svg>
+                  )}
+                </div>
+              </div>
+              <input
+                ref={avatarInputRef}
+                type="file"
+                accept="image/*"
+                style={{ display: 'none' }}
+                onChange={e => {
+                  const f = e.target.files?.[0]
+                  if (f) handleAvatarUpload(f)
+                  e.target.value = ''
+                }}
+              />
+              <div>
+                <p style={{ fontSize: '1.35rem', fontWeight: 600, color: 'var(--text)', lineHeight: 1.25 }}>{profile?.full_name || '—'}</p>
+              </div>
+            </div>
 
             {/* Hours summary */}
             <div style={{ ...S.card, borderColor: 'var(--accent)', background: 'rgba(2,65,107,0.04)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
