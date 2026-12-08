@@ -30,6 +30,42 @@ const avatarUrlCache = new Map() // path -> { url, signedAt }
 
 const DAYS = ['monday','tuesday','wednesday','thursday','friday']
 
+// Circular profile picture used in the schedule and shifts views. Falls back to
+// the volunteer's initial when they have no avatar (or it fails to load).
+function VolunteerAvatar({ name, photoUrl, onClick, size = 36 }) {
+  const [failed, setFailed] = useState(false)
+  const showImage = photoUrl && !failed
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={onClick ? `View ${name || 'volunteer'} profile` : undefined}
+      style={{
+        width: size,
+        height: size,
+        borderRadius: '50%',
+        background: 'var(--surface)',
+        border: '1px solid var(--border)',
+        padding: 0,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        fontWeight: 600,
+        fontSize: size * 0.38,
+        fontFamily: 'DM Sans, sans-serif',
+        color: 'var(--accent)',
+        overflow: 'hidden',
+        flexShrink: 0,
+        cursor: onClick ? 'pointer' : 'default',
+      }}
+    >
+      {showImage
+        ? <img src={photoUrl} alt={name || 'Volunteer'} onError={() => setFailed(true)} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+        : (name?.charAt(0) || '?')}
+    </button>
+  )
+}
+
 // ── Pagination page sizes ────────────────────────────────────────────────────
 const SHIFTS_PAGE    = 25
 const HOURS_PAGE     = 20
@@ -649,6 +685,10 @@ export default function AdminPage() {
   const [unreadCount, setUnreadCount]   = useState(0)
 
   const loadedTabs = useRef(new Set(['dashboard']))
+  // Once the Pipeline has been visited, keep it mounted (hidden when another
+  // tab is active) so its internal state — sub-tab, stage filter, expanded
+  // applicant — survives opening a volunteer profile and coming back.
+  const pipelineMounted = useRef(false)
 
   // ── Schedule tab state ──────────────────────────────────────────────────────
   const [showReadCallouts, setShowReadCallouts]     = useState(false)
@@ -1369,6 +1409,7 @@ export default function AdminPage() {
 
   // ── Tab switcher ────────────────────────────────────────────────────────────
   function switchTab(key) {
+    if (key === 'pipeline') pipelineMounted.current = true
     setTab(key)
     setSelectedVolunteer(null)
     setAddingRole(null)
@@ -1546,6 +1587,14 @@ export default function AdminPage() {
 
   const { list: expectedVolunteers } = computeExpectedNotClockedIn({ schedule: visibleSchedule, callouts: visibleCallouts, activeShifts: visibleActiveShifts, volunteers: visibleVolunteers })
   const visiblePendingHours = labVolunteerIds ? pendingHours.filter(h => labVolunteerIds.has(h.volunteer_id)) : pendingHours
+
+  // Resolve the full profile row for a volunteer id so avatars opened from the
+  // schedule/shift views land on the same detail panel as the Volunteers list.
+  function openVolunteerById(id) {
+    if (!id) return
+    const v = volunteers.find(x => x.id === id)
+    if (v) openVolunteer(v)
+  }
 
   function openVolunteer(v) {
     volunteerReturnTab.current = tab
@@ -2415,20 +2464,29 @@ export default function AdminPage() {
                                 const coverName = coverShift ? coverShift.profiles?.full_name : null
                                 const trainedRoles = entry.profiles?.trained_roles || []
                                 const inTraining = !trainedRoles.includes(entry.role)
+                                const photoUrl = volunteerPhotoUrls[entry.volunteer_id] || null
                                 return (
                                   <div key={entry.id} style={{ width: '100%', padding: '0.9rem 1rem', borderRadius: '10px', border: '1px solid var(--border)', background: 'var(--bg)', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '1rem', flexWrap: 'wrap' }}>
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', minWidth: 0 }}>
-                                      <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.5rem', flexWrap: 'wrap' }}>
-                                        <span style={{ fontWeight: 700, fontSize: '1.05rem' }}>{entry.profiles?.full_name}</span>
-                                        {approvedCallout && <span style={{ fontSize: '0.7rem', color: 'var(--warn)' }}>out</span>}
+                                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem', minWidth: 0 }}>
+                                      <VolunteerAvatar
+                                        name={entry.profiles?.full_name}
+                                        photoUrl={photoUrl}
+                                        size={44}
+                                        onClick={() => openVolunteerById(entry.volunteer_id)}
+                                      />
+                                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', minWidth: 0 }}>
+                                        <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                          <span style={{ fontWeight: 700, fontSize: '1.05rem' }}>{entry.profiles?.full_name}</span>
+                                          {approvedCallout && <span style={{ fontSize: '0.7rem', color: 'var(--warn)' }}>out</span>}
+                                        </div>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', color: 'var(--muted)', fontSize: '0.88rem' }}>
+                                          {entry.week_pattern && entry.week_pattern !== 'every' && <span style={{ ...biweeklyBadge, fontSize: '0.65rem', borderRadius: '4px', padding: '0.1rem 0.35rem', color: '#1e3a8a' }}>{entry.week_pattern === 'odd' ? '1st & 3rd' : '2nd & 4th'}</span>}
+                                          <span>{entry.day_of_week ? entry.day_of_week.charAt(0).toUpperCase() + entry.day_of_week.slice(1) : scheduleDay.charAt(0).toUpperCase() + scheduleDay.slice(1)} {entry.shift_time || scheduleShift} Shift</span>
+                                          {entry.notes && <span style={{ fontStyle: 'italic' }}>({entry.notes})</span>}
+                                          {(entry.start_date || entry.end_date) && <span style={{ fontStyle: 'italic' }}>({entry.start_date && entry.end_date ? `Start date: ${entry.start_date}, end date: ${entry.end_date}` : entry.start_date ? `Start date: ${entry.start_date}` : `End date: ${entry.end_date}`})</span>}
+                                        </div>
+                                        {coverName && <div style={{ fontSize: '0.8rem', color: '#60a5fa' }}>Cover: {coverName}</div>}
                                       </div>
-                                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', color: 'var(--muted)', fontSize: '0.88rem' }}>
-                                        {entry.week_pattern && entry.week_pattern !== 'every' && <span style={{ ...biweeklyBadge, fontSize: '0.65rem', borderRadius: '4px', padding: '0.1rem 0.35rem', color: '#1e3a8a' }}>{entry.week_pattern === 'odd' ? '1st & 3rd' : '2nd & 4th'}</span>}
-                                        <span>{entry.day_of_week ? entry.day_of_week.charAt(0).toUpperCase() + entry.day_of_week.slice(1) : scheduleDay.charAt(0).toUpperCase() + scheduleDay.slice(1)} {entry.shift_time || scheduleShift} Shift</span>
-                                        {entry.notes && <span style={{ fontStyle: 'italic' }}>({entry.notes})</span>}
-                                        {(entry.start_date || entry.end_date) && <span style={{ fontStyle: 'italic' }}>({entry.start_date && entry.end_date ? `Start date: ${entry.start_date}, end date: ${entry.end_date}` : entry.start_date ? `Start date: ${entry.start_date}` : `End date: ${entry.end_date}`})</span>}
-                                      </div>
-                                      {coverName && <div style={{ fontSize: '0.8rem', color: '#60a5fa' }}>Cover: {coverName}</div>}
                                     </div>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                                       <div ref={trainingMenuOpenId === entry.id ? trainingMenuRef : null} style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
@@ -2976,7 +3034,11 @@ export default function AdminPage() {
         )}
 
         {/* ── PIPELINE ──────────────────────────────────────────────────────── */}
-        {tab === 'pipeline' && <Pipeline supabase={supabase} profile={profile} onVolunteerCreated={() => loadVolunteers()} onOpenVolunteer={(volunteerId) => { const v = volunteers.find(x => x.id === volunteerId); if (v) openVolunteer(v) }} />}
+        {(tab === 'pipeline' || pipelineMounted.current) && (
+          <div style={{ display: tab === 'pipeline' ? 'block' : 'none' }}>
+            <Pipeline supabase={supabase} profile={profile} onVolunteerCreated={() => loadVolunteers()} onOpenVolunteer={(volunteerId) => { const v = volunteers.find(x => x.id === volunteerId); if (v) openVolunteer(v) }} />
+          </div>
+        )}
 
         {/* ── SHIFTS TAB ────────────────────────────────────────────────────── */}
         {tab === 'shifts' && (
@@ -3015,12 +3077,18 @@ export default function AdminPage() {
                   {filteredShifts.map(s => {
                     const isEditing = editingShiftId === s.id
                     const hours = calcShiftHours(s.clock_in, s.clock_out)
+                    const photoUrl = volunteerPhotoUrls[s.volunteer_id] || null
                     return (
                       <div key={s.id} style={{ padding: '0.85rem 1rem', background: 'var(--bg)', borderRadius: '10px', border: `1px solid ${isEditing ? 'var(--accent)' : 'var(--border)'}` }}>
                         {!isEditing ? (
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                              <div style={{ width: '32px', height: '32px', borderRadius: '50%', background: 'var(--surface)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 600, fontSize: '0.85rem', color: 'var(--accent)', flexShrink: 0 }}>{s.profiles?.full_name?.charAt(0)}</div>
+                              <VolunteerAvatar
+                                name={s.profiles?.full_name}
+                                photoUrl={photoUrl}
+                                size={32}
+                                onClick={() => openVolunteerById(s.volunteer_id)}
+                              />
                               <div>
                                 <p style={{ fontWeight: 500, fontSize: '0.9rem' }}>{s.profiles?.full_name}</p>
                                 <p style={{ color: 'var(--muted)', fontSize: '0.8rem', fontFamily: 'DM Mono, monospace' }}>{formatDateTime(s.clock_in)} → {s.clock_out ? formatDateTime(s.clock_out) : <span style={{ color: 'var(--accent)' }}>active</span>}</p>
