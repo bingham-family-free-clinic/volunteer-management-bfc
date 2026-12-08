@@ -140,10 +140,13 @@ function CompletedTrainingShifts({
     const volunteer = volunteersById.get(group.volunteerId)
     const volunteerName = volunteer?.full_name || 'Unnamed volunteer'
     const status = volunteer ? volunteerPositionStatus(volunteer, group.role, roleOverrides) : 'No status'
-    const alreadyQualified = status === 'Trained' || status === 'Trainer' || status === 'HighHourTrained'
+    const alreadyQualified = status && status !== 'Trainee'
     const isPending = pendingRole?.volunteerId === group.volunteerId && pendingRole?.role === group.role
+    console.log(volunteerName,status,alreadyQualified)
     return !alreadyQualified
   })
+
+  console.log(traineeGroups.length)
 
   const totalShifts = traineeGroups.reduce((sum, group) => sum + group.logs.length, 0)
 
@@ -185,7 +188,7 @@ function CompletedTrainingShifts({
           <span style={{ ...badgeStyle('#38bdf8'), fontSize: '0.68rem' }}>{totalShifts}</span>
         </div>
         <span style={{ fontSize: '0.78rem', color: 'var(--muted)', flexShrink: 0 }}>
-         {traineeGroups.length === 1 ? '1 volunteer / role' : `${groups.length} volunteer / role pairs`}
+         {traineeGroups.length === 1 ? '1 volunteer / role' : `${traineeGroups.length} volunteer / role pairs`}
         </span>
       </button>
 
@@ -205,6 +208,10 @@ function CompletedTrainingShifts({
                 const alreadyQualified = status === 'Trained' || status === 'Trainer' || status === 'HighHourTrained'
                 const isPending = pendingRole?.volunteerId === group.volunteerId && pendingRole?.role === group.role
 
+                const specialtyShiftsRequired = (group.role != "Lab" && group.role != "Patient Nav.")?1:2
+                const specialtyCreditedAmount = group.logs.filter((l) => l.trainer_credited_shift).length
+                const specialtyRequirementsMet = specialtyShiftsRequired <= specialtyCreditedAmount
+
                 if(alreadyQualified) return false;
 
                 return (
@@ -220,6 +227,7 @@ function CompletedTrainingShifts({
                         <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>
                           {group.logs.length} training shift{group.logs.length === 1 ? '' : 's'} in {group.role}
                         </span>
+                        <span style={{ ...badgeStyle(specialtyRequirementsMet?"#00cc00":"#cc0000") }}>{specialtyCreditedAmount} / {specialtyShiftsRequired} required shifts credited</span>
                         <button
                           type="button"
                           onClick={() => onSetTrained(volunteer, group.role)}

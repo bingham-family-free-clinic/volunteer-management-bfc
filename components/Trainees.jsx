@@ -157,14 +157,15 @@ export default function Trainees({
   const [shiftError, setShiftError] = useState(null)
   const [selectedShifts, setSelectedShifts] = useState({})
   const [logRemarks, setLogRemarks] = useState({})
-  const [creditShifts, setCreditShifts] = useState({})
+  const [discreditshifts, setDiscreditshifts] = useState({})
   const [loggedShifts, setLoggedShifts] = useState({})
   const [accountedShiftIds, setAccountedShiftIds] = useState([])
   const [submittingTrainee, setSubmittingTrainee] = useState(null)
   const [toast, setToast] = useState(null)
 
   useEffect(() => {
-    setTraineeGroups(getTraineesFromSchedule(trainingSchedule))
+    const trainGroups = getTraineesFromSchedule(trainingSchedule)
+    setTraineeGroups(trainGroups)
   }, [trainingSchedule])
 
   useEffect(() => {
@@ -222,6 +223,8 @@ export default function Trainees({
       setShiftsLoading(false)
       return
     }
+    const trimmedIds = traineeIds.filter((id) => !!id);
+    if(trimmedIds.length == 0) return;
     let cancelled = false
     setShiftsLoading(true)
     setShiftError(null)
@@ -229,7 +232,7 @@ export default function Trainees({
     supabase
       .from('shifts')
       .select('id, volunteer_id, role, clock_in, clock_out')
-      .in('volunteer_id', traineeIds)
+      .in('volunteer_id', trimmedIds)
 //      .gte('clock_in', start)
 //      .lt('clock_in', end)
 //      .lte('clock_in', new Date().toISOString())
@@ -284,7 +287,7 @@ export default function Trainees({
         trainee_shift_id: shift.id,
         trainer_id: trainerId,
         remarks: (logRemarks[trainee.id] || '').trim() || null,
-        trainer_credited_shift: !!creditShifts[trainee.id],
+        trainer_credited_shift: !discreditshifts[trainee.id],
       })
     setSubmittingTrainee(null)
 
@@ -298,12 +301,13 @@ export default function Trainees({
       [trainee.id]: [...(prev[trainee.id] || []), shift.id],
     }))
     setLogRemarks(prev => ({ ...prev, [trainee.id]: '' }))
-    setCreditShifts(prev => ({ ...prev, [trainee.id]: false }))
+    setDiscreditshifts(prev => ({ ...prev, [trainee.id]: false }))
     setSelectedShifts(prev => ({
       ...prev,
       [trainee.id]: eligible.find(s => s.id !== shift.id)?.id || '',
     }))
     showToast(`Shift log submitted for ${trainee.full_name || 'the trainee'}.`, 'success')
+    setAccountedShiftIds((e) => [...e, selectedId])
   }
 
   return (
@@ -348,7 +352,9 @@ export default function Trainees({
               : eligibleShifts[0]?.id
             const submittingThis = submittingTrainee === traineeId
             const canSubmitLog = !!traineeId && !!trainerId && !shiftsLoading && !shiftError &&
-                  !submittingThis && eligibleShifts.length > 0 && !!selectedShiftId && !accountedShiftIds.includes(selectedShiftId)
+                  !submittingThis && eligibleShifts.length > 0 && !!selectedShiftId
+
+
 
             return (
               <div key={traineeId || traineeName} style={{ ...card, padding: 0, overflow: 'hidden' }}>
@@ -411,11 +417,11 @@ export default function Trainees({
                       Could not load today’s shifts: {shiftError}
                     </p>
                   )}
-
+                  {/*
                   <p style={{ fontSize: '0.8rem', color: 'var(--muted)', marginTop: '-0.3rem' }}>
                     Only running or completed shifts started today ({today}) can be logged.
                   </p>
-
+                   */}
                   {eligibleShifts.length === 0 ? (
                     <p style={{ color: 'var(--muted)', fontStyle: 'italic', fontSize: '0.85rem' }}>
                       {shiftsLoading
@@ -475,8 +481,8 @@ export default function Trainees({
                       <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.85rem', cursor: 'pointer' }}>
                         <input
                           type="checkbox"
-                          checked={!!creditShifts[traineeId]}
-                          onChange={e => setCreditShifts(prev => ({ ...prev, [traineeId]: e.target.checked }))}
+                          checked={!discreditshifts[traineeId]}
+                          onChange={e => setDiscreditshifts(prev => ({ ...prev, [traineeId]: !e.target.checked }))}
                           style={{ accentColor: 'var(--accent)' }}
                         />
                         Give credit for shift
@@ -495,9 +501,9 @@ export default function Trainees({
                     <button
                       type="button"
                       onClick={() => handleSubmitLog(trainee)}
-                      disabled={!canSubmitLog}
+                      disabled={accountedShiftIds.includes(selectedShiftId)}
                       title={canSubmitLog ? 'Submit this shift log' : 'A trainee shift started today is required'}
-                      style={submitButtonStyle(!canSubmitLog, submittingThis)}
+                      style={submitButtonStyle(!canSubmitLog || accountedShiftIds.includes(selectedShiftId), submittingThis)}
                     >
                       {accountedShiftIds.includes(selectedShiftId)? 'Shift already logged' : submittingThis ? 'Submitting…' : 'Submit shift log'}
                     </button>
