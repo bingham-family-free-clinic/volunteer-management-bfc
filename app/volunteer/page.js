@@ -2129,6 +2129,260 @@ function VolunteerPageInner() {
     </div>
   )
 
+  const renderOnboardingDocCard = (item) => {
+                    const approved       = onboardingChecklist?.[item.key] === true
+                    const isRequired     = onboardingRequiredKeys.includes(item.key)
+                    // Form documents (parking pass / confidentiality agreement)
+                    // are filled out rather than attached, but sit on the same
+                    // checklist as everything else.
+                    const isForm         = !!item.form
+                    const isOptional     = isDocOptional(item.key, onboardingAffiliation, onboardingRole)
+                    // An admin checking a document overrides the position-based
+                    // "not needed" state — they want that file.
+                    const notNeeded      = !approved && isDocNotNeeded(item.key, onboardingAffiliation, onboardingRole)
+                    const storedPath     = onboardingChecklist?.[item.urlKey] || null
+                    const fileEntry      = onboardingFiles[item.key]
+                    const files          = fileEntry?.files || []
+                    const uploading      = onboardingUploadingKey === item.key
+                    const removing       = onboardingRemovingFile?.itemKey === item.key
+                    const rowBusy        = uploading || removing
+                    // A stored path with no readable files is an empty
+                    // document (removing the last file stores an empty zip) —
+                    // treat it as "no file yet".
+                    const hasFile        = !!storedPath && (!fileEntry || files.length > 0 || fileEntry.loading || !!fileEntry.error)
+                    // A form document is a single PDF, so its name comes straight
+                    // off the stored path.
+                    const formFileName   = isForm && storedPath ? storedPath.split('/').pop() : null
+                    // The "admin approved" badge — status only. The volunteer
+                    // can still add/remove files; doing so clears the approval
+                    // so an admin re-reviews (enforced server-side by the RPC).
+                    const locked         = approved && hasFile
+                    const approvedNoFile = approved && !hasFile
+                    // Only an in-flight upload/remove blocks the controls —
+                    // "not needed" and already-approved items stay usable.
+                    const disabled       = rowBusy
+                    // "Not needed" and optional items share the muted look:
+                    // neutral border, plain surface and a light gray title.
+                    // Buttons/fields keep their normal colors and stay
+                    // interactive. Only in-flight work dims the controls.
+                    const dimmed         = rowBusy
+                    // The TB expiration date remains editable after approval and
+                    // even when the TB test is not needed for the position.
+                    // Changing it clears that approval for admin review.
+                    const dateDisabled   = rowBusy
+                    const blueCard       = hasFile || approved
+                    // Optional and "not needed" cards share the muted look:
+                    // neutral border, plain surface and a light gray title.
+                    const mutedCard      = (notNeeded || isOptional) && !blueCard
+                    const buttonLabel    = uploading
+                      ? 'Uploading...'
+                      : '+ Attach File'
+                    const tbDateValue    = tbExpDraft && tbExpDraft !== 'N/A' && tbExpDraft !== 'expired'
+                      ? tbExpDraft
+                      : ''
+
+                    return (
+                      <div
+                        key={item.key}
+                        style={{
+                          padding: '0.85rem 1rem',
+                          borderRadius: '10px',
+                          border: `1px solid ${blueCard ? '#0369a155' : mutedCard ? '#d4d8df' : '#9ca3af'}`,
+                          background: blueCard ? '#0369a108' : 'var(--surface)',
+                          transition: 'all 0.15s',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: '0.9rem', fontWeight: blueCard ? 600 : 500, color: mutedCard ? '#858c95' : 'var(--text)' }}>
+                            {item.label}
+                            {isRequired && <span style={{ color: '#0369a1', fontWeight: 700 }}> *</span>}
+                          </span>
+                          {isOptional && (
+                            <span style={{ padding: '0.12rem 0.45rem', borderRadius: '999px', fontSize: '0.62rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.02em', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }}>
+                              Optional
+                            </span>
+                          )}
+                          {(locked || approvedNoFile) && (
+                            <span style={{ padding: '0.12rem 0.45rem', borderRadius: '999px', fontSize: '0.62rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.02em', background: 'rgba(2,65,107,0.08)', color: 'var(--accent)', border: '1px solid rgba(2,65,107,0.25)' }}>
+                              Approved
+                            </span>
+                          )}
+                          {!locked && notNeeded && (
+                            <span style={{ padding: '0.12rem 0.45rem', borderRadius: '999px', fontSize: '0.62rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.02em', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }}>
+                              Not needed for your position
+                            </span>
+                          )}
+                        </div>
+
+                        {isForm ? (
+                          /* Form documents: no file to attach — the volunteer
+                             fills out the form and the PDF it generates is
+                             saved for them. Once a form is filled out there is
+                             no button row; "Edit" reopens the form. */
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginTop: '0.55rem' }}>
+                            {formFileName ? (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                <button
+                                  type="button"
+                                  onClick={() => openOnboardingFile(item, formFileName)}
+                                  title="Open file"
+                                  style={{ background: 'none', border: 'none', padding: 0, color: '#0369a1', textDecoration: 'underline', cursor: 'pointer', fontSize: '0.82rem', fontFamily: 'DM Sans, sans-serif', textAlign: 'left', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                                >
+                                  {formFileName}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openOnboardingForm(item)}
+                                  style={{ flexShrink: 0, padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }}
+                                >
+                                  Edit
+                                </button>
+                              </div>
+                            ) : (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.4rem', flexWrap: 'wrap' }}>
+                                <button
+                                  type="button"
+                                  onClick={() => openOnboardingForm(item)}
+                                  style={{
+                                    padding: '0.35rem 0.75rem',
+                                    borderRadius: '6px',
+                                    fontSize: '0.75rem',
+                                    fontWeight: 600,
+                                    fontFamily: 'DM Sans, sans-serif',
+                                    cursor: 'pointer',
+                                    background: 'var(--surface)',
+                                    color: 'var(--muted)',
+                                    border: '1px solid var(--border)',
+                                  }}
+                                >
+                                  Fill Out Form
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginTop: '0.55rem' }}>
+                          <input
+                            ref={el => { onboardingFileRefs.current[item.key] = el }}
+                            type="file"
+                            multiple={item.key !== 'profile_picture'}
+                            accept={item.key === 'profile_picture' ? '.jpg,.jpeg,.png,.webp,image/*' : '.pdf,.jpg,.jpeg,.png,.webp,image/*'}
+                            style={{ display: 'none' }}
+                            onChange={e => {
+                              const picked = Array.from(e.target.files || [])
+                              // The profile picture is a single image — only take
+                              // the first pick even if the browser allows several.
+                              if (item.key === 'profile_picture') picked.splice(1)
+                              if (picked.length) handleOnboardingDocUpload(item, picked)
+                              e.target.value = ''
+                            }}
+                          />
+
+                          {fileEntry?.loading && (
+                            <span style={{ fontSize: '0.72rem', color: 'var(--muted)', fontStyle: 'italic' }}>Loading files…</span>
+                          )}
+                          {fileEntry?.error && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                              <span style={{ fontSize: '0.72rem', color: 'var(--danger)' }}>Couldn't read the uploaded files: {fileEntry.error}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleClearBrokenOnboardingFile(item)}
+                                disabled={rowBusy}
+                                title="Clear the reference so you can upload a new file"
+                                style={{ padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: rowBusy ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: rowBusy ? 0.6 : 1 }}
+                              >
+                                {removing ? 'Clearing...' : 'Remove'}
+                              </button>
+                            </div>
+                          )}
+
+                          {/* One row per file: the file name in blue + Remove.
+                              The admin pipeline's "volunteer upload" badge is
+                              intentionally not shown here. */}
+                          {files.map(f => {
+                            const fileRemoving = removing && onboardingRemovingFile?.name === f.name
+                            return (
+                              <div key={f.name} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                <button
+                                  type="button"
+                                  onClick={() => openOnboardingFile(item, f.name)}
+                                  title="Open file"
+                                  style={{ background: 'none', border: 'none', padding: 0, color: '#0369a1', textDecoration: 'underline', cursor: 'pointer', fontSize: '0.82rem', fontFamily: 'DM Sans, sans-serif', textAlign: 'left', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                                >
+                                  {f.name}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveOnboardingFile(item, f.name)}
+                                  disabled={disabled}
+                                  style={{ flexShrink: 0, padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: disabled ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: dimmed ? 0.5 : 1 }}
+                                >
+                                  {fileRemoving ? 'Removing...' : 'Remove'}
+                                </button>
+                              </div>
+                            )
+                          })}
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.4rem', flexWrap: 'wrap' }}>
+                          {/* The profile picture holds a single file; once one is
+                              attached the attach button is hidden. */}
+                          {!(item.key === 'profile_picture' && hasFile) && (
+                          <button
+                            onClick={() => onboardingFileRefs.current[item.key]?.click()}
+                            disabled={disabled}
+                            style={{
+                              padding: '0.35rem 0.75rem',
+                              borderRadius: '6px',
+                              fontSize: '0.75rem',
+                              fontWeight: 600,
+                              fontFamily: 'DM Sans, sans-serif',
+                              cursor: disabled ? 'not-allowed' : 'pointer',
+                              background: 'var(--surface)',
+                              color: 'var(--muted)',
+                              border: '1px solid var(--border)',
+                              opacity: dimmed ? 0.6 : 1,
+                            }}
+                          >
+                            {buttonLabel}
+                          </button>
+                          )}
+                          {item.key === 'tb_test' && (
+                            <>
+                              <span style={{ fontSize: '0.67rem', color: 'var(--muted)' }}>Expiration Date:</span>
+                              <input
+                                type="date"
+                                value={tbDateValue}
+                                onChange={e => setTbExpDraft(e.target.value)}
+                                onBlur={e => handleSaveTbExp(e.target.value)}
+                                onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }}
+                                disabled={dateDisabled}
+                                title="Expiration Date"
+                                style={{
+                                  width: '140px',
+                                  padding: '0.35rem 0.6rem',
+                                  borderRadius: '6px',
+                                  fontSize: '0.75rem',
+                                  fontFamily: 'DM Sans, sans-serif',
+                                  background: 'var(--bg)',
+                                  color: 'var(--text)',
+                                  border: '1px solid var(--border)',
+                                  outline: 'none',
+                                  boxSizing: 'border-box',
+                                  cursor: dateDisabled ? 'not-allowed' : 'text',
+                                  opacity: dateDisabled ? 0.6 : 1,
+                                }}
+                              />
+                            </>
+                          )}
+                        </div>
+                          </>
+                        )}
+                      </div>
+                    )
+  }
+
   return (
     <div style={{ minHeight: '100vh', background: 'var(--bg)', padding: '1.5rem', paddingBottom: isMobile ? '5.5rem' : '1.5rem' }}>
       <div style={{ maxWidth: isMobile ? '600px' : '760px', margin: '0 auto' }}>
@@ -2369,252 +2623,19 @@ function VolunteerPageInner() {
                 </p>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-                  {ONBOARDING_DOCS.map(item => {
-                    const approved       = onboardingChecklist?.[item.key] === true
-                    const isRequired     = onboardingRequiredKeys.includes(item.key)
-                    // Form documents (parking pass / confidentiality agreement)
-                    // are filled out rather than attached, but sit on the same
-                    // checklist as everything else.
-                    const isForm         = !!item.form
-                    const isOptional     = isDocOptional(item.key, onboardingAffiliation, onboardingRole)
-                    // An admin checking a document overrides the position-based
-                    // "not needed" state — they want that file.
-                    const notNeeded      = !approved && isDocNotNeeded(item.key, onboardingAffiliation, onboardingRole)
-                    const storedPath     = onboardingChecklist?.[item.urlKey] || null
-                    const fileEntry      = onboardingFiles[item.key]
-                    const files          = fileEntry?.files || []
-                    const uploading      = onboardingUploadingKey === item.key
-                    const removing       = onboardingRemovingFile?.itemKey === item.key
-                    const rowBusy        = uploading || removing
-                    // A stored path with no readable files is an empty
-                    // document (removing the last file stores an empty zip) —
-                    // treat it as "no file yet".
-                    const hasFile        = !!storedPath && (!fileEntry || files.length > 0 || fileEntry.loading || !!fileEntry.error)
-                    // A form document is a single PDF, so its name comes straight
-                    // off the stored path.
-                    const formFileName   = isForm && storedPath ? storedPath.split('/').pop() : null
-                    // The "admin approved" badge — status only. The volunteer
-                    // can still add/remove files; doing so clears the approval
-                    // so an admin re-reviews (enforced server-side by the RPC).
-                    const locked         = approved && hasFile
-                    const approvedNoFile = approved && !hasFile
-                    // Only an in-flight upload/remove blocks the controls —
-                    // "not needed" and already-approved items stay usable.
-                    const disabled       = rowBusy
-                    // "Not needed" and optional items share the muted look:
-                    // neutral border, plain surface and a light gray title.
-                    // Buttons/fields keep their normal colors and stay
-                    // interactive. Only in-flight work dims the controls.
-                    const dimmed         = rowBusy
-                    // The TB expiration date remains editable after approval and
-                    // even when the TB test is not needed for the position.
-                    // Changing it clears that approval for admin review.
-                    const dateDisabled   = rowBusy
-                    const blueCard       = hasFile || approved
-                    // Optional and "not needed" cards share the muted look:
-                    // neutral border, plain surface and a light gray title.
-                    const mutedCard      = (notNeeded || isOptional) && !blueCard
-                    const buttonLabel    = uploading
-                      ? 'Uploading...'
-                      : '+ Attach File'
-                    const tbDateValue    = tbExpDraft && tbExpDraft !== 'N/A' && tbExpDraft !== 'expired'
-                      ? tbExpDraft
-                      : ''
+                  {ONBOARDING_DOCS.filter(i => i.key !== 'profile_picture').map(item => renderOnboardingDocCard(item))}
+                </div>
+              </div>
+            )}
 
-                    return (
-                      <div
-                        key={item.key}
-                        style={{
-                          padding: '0.85rem 1rem',
-                          borderRadius: '10px',
-                          border: `1px solid ${blueCard ? '#0369a155' : mutedCard ? '#d4d8df' : '#9ca3af'}`,
-                          background: blueCard ? '#0369a108' : 'var(--surface)',
-                          transition: 'all 0.15s',
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                          <span style={{ fontSize: '0.9rem', fontWeight: blueCard ? 600 : 500, color: mutedCard ? '#858c95' : 'var(--text)' }}>
-                            {item.label}
-                            {isRequired && <span style={{ color: '#0369a1', fontWeight: 700 }}> *</span>}
-                          </span>
-                          {isOptional && (
-                            <span style={{ padding: '0.12rem 0.45rem', borderRadius: '999px', fontSize: '0.62rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.02em', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }}>
-                              Optional
-                            </span>
-                          )}
-                          {(locked || approvedNoFile) && (
-                            <span style={{ padding: '0.12rem 0.45rem', borderRadius: '999px', fontSize: '0.62rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.02em', background: 'rgba(2,65,107,0.08)', color: 'var(--accent)', border: '1px solid rgba(2,65,107,0.25)' }}>
-                              Approved
-                            </span>
-                          )}
-                          {!locked && notNeeded && (
-                            <span style={{ padding: '0.12rem 0.45rem', borderRadius: '999px', fontSize: '0.62rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.02em', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }}>
-                              Not needed for your position
-                            </span>
-                          )}
-                        </div>
-
-                        {isForm ? (
-                          /* Form documents: no file to attach — the volunteer
-                             fills out the form and the PDF it generates is
-                             saved for them. Once a form is filled out there is
-                             no button row; "Edit" reopens the form. */
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginTop: '0.55rem' }}>
-                            {formFileName ? (
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                <button
-                                  type="button"
-                                  onClick={() => openOnboardingFile(item, formFileName)}
-                                  title="Open file"
-                                  style={{ background: 'none', border: 'none', padding: 0, color: '#0369a1', textDecoration: 'underline', cursor: 'pointer', fontSize: '0.82rem', fontFamily: 'DM Sans, sans-serif', textAlign: 'left', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                                >
-                                  {formFileName}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => openOnboardingForm(item)}
-                                  style={{ flexShrink: 0, padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }}
-                                >
-                                  Edit
-                                </button>
-                              </div>
-                            ) : (
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.4rem', flexWrap: 'wrap' }}>
-                                <button
-                                  type="button"
-                                  onClick={() => openOnboardingForm(item)}
-                                  style={{
-                                    padding: '0.35rem 0.75rem',
-                                    borderRadius: '6px',
-                                    fontSize: '0.75rem',
-                                    fontWeight: 600,
-                                    fontFamily: 'DM Sans, sans-serif',
-                                    cursor: 'pointer',
-                                    background: 'var(--surface)',
-                                    color: 'var(--muted)',
-                                    border: '1px solid var(--border)',
-                                  }}
-                                >
-                                  Fill Out Form
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginTop: '0.55rem' }}>
-                          <input
-                            ref={el => { onboardingFileRefs.current[item.key] = el }}
-                            type="file"
-                            multiple
-                            accept=".pdf,.jpg,.jpeg,.png,.webp,image/*"
-                            style={{ display: 'none' }}
-                            onChange={e => {
-                              const picked = Array.from(e.target.files || [])
-                              if (picked.length) handleOnboardingDocUpload(item, picked)
-                              e.target.value = ''
-                            }}
-                          />
-
-                          {fileEntry?.loading && (
-                            <span style={{ fontSize: '0.72rem', color: 'var(--muted)', fontStyle: 'italic' }}>Loading files…</span>
-                          )}
-                          {fileEntry?.error && (
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                              <span style={{ fontSize: '0.72rem', color: 'var(--danger)' }}>Couldn't read the uploaded files: {fileEntry.error}</span>
-                              <button
-                                type="button"
-                                onClick={() => handleClearBrokenOnboardingFile(item)}
-                                disabled={rowBusy}
-                                title="Clear the reference so you can upload a new file"
-                                style={{ padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: rowBusy ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: rowBusy ? 0.6 : 1 }}
-                              >
-                                {removing ? 'Clearing...' : 'Remove'}
-                              </button>
-                            </div>
-                          )}
-
-                          {/* One row per file: the file name in blue + Remove.
-                              The admin pipeline's "volunteer upload" badge is
-                              intentionally not shown here. */}
-                          {files.map(f => {
-                            const fileRemoving = removing && onboardingRemovingFile?.name === f.name
-                            return (
-                              <div key={f.name} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                <button
-                                  type="button"
-                                  onClick={() => openOnboardingFile(item, f.name)}
-                                  title="Open file"
-                                  style={{ background: 'none', border: 'none', padding: 0, color: '#0369a1', textDecoration: 'underline', cursor: 'pointer', fontSize: '0.82rem', fontFamily: 'DM Sans, sans-serif', textAlign: 'left', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                                >
-                                  {f.name}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveOnboardingFile(item, f.name)}
-                                  disabled={disabled}
-                                  style={{ flexShrink: 0, padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: disabled ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: dimmed ? 0.5 : 1 }}
-                                >
-                                  {fileRemoving ? 'Removing...' : 'Remove'}
-                                </button>
-                              </div>
-                            )
-                          })}
-                        </div>
-
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.4rem', flexWrap: 'wrap' }}>
-                          <button
-                            onClick={() => onboardingFileRefs.current[item.key]?.click()}
-                            disabled={disabled}
-                            style={{
-                              padding: '0.35rem 0.75rem',
-                              borderRadius: '6px',
-                              fontSize: '0.75rem',
-                              fontWeight: 600,
-                              fontFamily: 'DM Sans, sans-serif',
-                              cursor: disabled ? 'not-allowed' : 'pointer',
-                              background: 'var(--surface)',
-                              color: 'var(--muted)',
-                              border: '1px solid var(--border)',
-                              opacity: dimmed ? 0.6 : 1,
-                            }}
-                          >
-                            {buttonLabel}
-                          </button>
-                          {item.key === 'tb_test' && (
-                            <>
-                              <span style={{ fontSize: '0.67rem', color: 'var(--muted)' }}>Expiration Date:</span>
-                              <input
-                                type="date"
-                                value={tbDateValue}
-                                onChange={e => setTbExpDraft(e.target.value)}
-                                onBlur={e => handleSaveTbExp(e.target.value)}
-                                onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }}
-                                disabled={dateDisabled}
-                                title="Expiration Date"
-                                style={{
-                                  width: '140px',
-                                  padding: '0.35rem 0.6rem',
-                                  borderRadius: '6px',
-                                  fontSize: '0.75rem',
-                                  fontFamily: 'DM Sans, sans-serif',
-                                  background: 'var(--bg)',
-                                  color: 'var(--text)',
-                                  border: '1px solid var(--border)',
-                                  outline: 'none',
-                                  boxSizing: 'border-box',
-                                  cursor: dateDisabled ? 'not-allowed' : 'text',
-                                  opacity: dateDisabled ? 0.6 : 1,
-                                }}
-                              />
-                            </>
-                          )}
-                        </div>
-                          </>
-                        )}
-                      </div>
-                    )
-                  })}
+            {onboardingApp?.stage === 'onboarding' && (
+              <div style={{ marginTop: '1.25rem', paddingTop: '1.25rem', borderTop: '1px solid var(--border)' }}>
+                <h2 style={{ fontWeight: 600, fontSize: '1.05rem', marginBottom: '0.3rem' }}>Profile Picture</h2>
+                <p style={{ fontSize: '0.82rem', color: 'var(--muted)', marginBottom: '0.9rem', lineHeight: 1.5 }}>
+                  This will be used for your prfile picture on the portal, and your badge picture.
+                </p>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                  {ONBOARDING_DOCS.filter(i => i.key === 'profile_picture').map(item => renderOnboardingDocCard(item))}
                 </div>
               </div>
             )}
