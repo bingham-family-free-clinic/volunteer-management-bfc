@@ -2,20 +2,23 @@
 
 import { useState, useEffect, useRef, useCallback, lazy, Suspense, Component } from 'react'
 import { supabase } from '../../lib/supabase'
-import { DAYS, SHIFTS, ROLES, MAX_FILE_SIZE } from '../../lib/constants'
+import { DAYS, SHIFTS, ROLES, MAX_FILE_SIZE, TASK_TEAMS, ROLE_SUGGESTIONS, getRoleCapacity } from '../../lib/constants'
 import { formatDate, formatTime, asUTC } from '../../lib/timeUtils'
-import { getInboxMessages, parseGroupMemberIds } from '../../lib/messageUtils'
+import { getInboxMessages, parseGroupMemberIds, countUnreadThreads } from '../../lib/messageUtils'
+import { createUnreadBadgeLoader } from '../../lib/messageSync'
 import { MessageCard } from '../../components/MessageCard'
 import { subscribeToPush, unsubscribeFromPush } from '../../lib/pushNotifications.js'
 import { SubmitHoursPanel } from '../../components/SubmitHoursPanel'
 import { MessageTab } from '../../components/MessageTab'
 import VolunteerTasks from '../../components/VolunteerTasks'
-import BiannualSurvey, { isSurveyWeek } from '../../components/BiannualSurvey'
+import BiannualSurvey, { isSurveyWeek, isSurveyWeekKey } from '../../components/BiannualSurvey'
 import WeeklyTrainingBanner from '../../components/WeeklyTrainingBanner'
 import { currentTrainingWeekStart } from '../../lib/trainingUtils'
 import { useConfirm } from '../../lib/ConfirmDialog'
 import VolunteerTrainingView from '../../components/VolunteerTrainingView.jsx'
 import Trainees from '../../components/Trainees'
+import { isActiveThisWeek } from '../../components/Live'
+import { isClinicClosed } from '../../lib/scheduleUtils'
 
 export const dynamic = 'force-dynamic'
 
@@ -432,7 +435,7 @@ function DesktopHeader({ activeTab, onSelectTab, otherItems, otherOpen, onToggle
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '2rem', padding: '0.5rem 0' }}>
-      <img src="/logo2.png" alt="Logo" style={{ width: '42px', height: '42px', objectFit: 'contain' }} />
+      <img src="/logos/logo2-96.webp" alt="Logo" style={{ width: '42px', height: '42px', objectFit: 'contain' }} />
 
       <nav style={{ display: 'flex', alignItems: 'center', gap: '2.25rem' }}>
         {mainTabs.map(t => (
@@ -600,6 +603,8 @@ function VolunteerPageInner() {
   // ── Core auth/profile state (loaded immediately) ─────────────────────────
    const [user, setUser]       = useState(null)
    const [profile, setProfile] = useState(null)
+   const profileRef = useRef(null)
+   profileRef.current = profile
    const [loading, setLoading] = useState(true)
    const [tab, setTab]         = useState('clock')
    const [messageId, setMessageId] = useState(null)
@@ -728,6 +733,7 @@ function VolunteerPageInner() {
     if (!user) return
     let cancelled = false
     async function checkTraining() {
+      if (isSurveyWeekKey(trainingWeekStart)) { setTrainingAvailable(false); return }
       const { data: trainingRow } = await supabase
         .from('weekly_trainings')
         .select('id')
@@ -735,6 +741,9 @@ function VolunteerPageInner() {
         .maybeSingle()
       if (cancelled) return
       if (!trainingRow) { setTrainingAvailable(false); return }
+      // Weekly training is not offered during the survey week, even if an
+      // admin already saved content for it.
+      if (isSurveyWeekKey(trainingWeekStart)) { setTrainingAvailable(false); return }
       setTrainingAvailable(true)
       const { data: ack } = await supabase
         .from('weekly_training_acknowledgments')
@@ -798,6 +807,59 @@ function VolunteerPageInner() {
     window.addEventListener('resize', check)
     return () => window.removeEventListener('resize', check)
   }, [])
+
+
+    // Unread message badge to make it clearer when you have unread messages
+    useEffect(() => {
+        const links = [...document.querySelectorAll('link[rel="icon"]')]
+        if (!links.length || unreadCount === 0) return
+
+        const originals = links.map(link => ({
+            link,
+            href: link.href,
+            type: link.getAttribute('type'),
+            sizes: link.getAttribute('sizes'),
+        }))
+
+        let cancelled = false
+        const image = new Image()
+        image.onload = () => {
+            if (cancelled) return
+
+            const canvas = document.createElement('canvas')
+            canvas.width = canvas.height = 192
+            const ctx = canvas.getContext('2d')
+            ctx.drawImage(image, 0, 0, 192, 192)
+
+            // White outline makes the red dot visible against the logo.
+            ctx.beginPath()
+            ctx.arc(153, 39, 31, 0, Math.PI * 2)
+            ctx.fillStyle = 'white'
+            ctx.fill()
+            ctx.beginPath()
+            ctx.arc(153, 39, 24, 0, Math.PI * 2)
+            ctx.fillStyle = '#e53935'
+            ctx.fill()
+
+            for (const { link } of originals) {
+                link.href = canvas.toDataURL('image/png')
+                link.setAttribute('type', 'image/png')
+                link.setAttribute('sizes', 'any')
+            }
+        }
+        image.src = originals[0].href
+
+        return () => {
+            cancelled = true
+            for (const { link, href, type, sizes } of originals) {
+                link.href = href
+                if (type === null) link.removeAttribute('type')
+                else link.setAttribute('type', type)
+                if (sizes === null) link.removeAttribute('sizes')
+                else link.setAttribute('sizes', sizes)
+            }
+        }
+    }, [unreadCount])
 
   // Decide whether to show the "enable notifications" banner. It shows only
   // on mobile, only once the user is logged in, and it hides itself once the
@@ -874,43 +936,66 @@ function VolunteerPageInner() {
     initCriticalPath()
   }, [])
 
-  // ── Unread count fetcher ────────────────────────────────────────
-  async function pollUnread() {
-    if (!user) return
-    try {
-      const [{ data: msgs }, { data: reads }] = await Promise.all([
-        supabase.from('messages')
-          .select('id, sender_id, recipient_type, recipient_role, recipient_volunteer_id, parent_message_id')
-          .order('created_at', { ascending: false })
-          .limit(10 * 5),
-        supabase.from('message_reads').select('message_id').eq('user_id', user.id),
-      ])
-      const fetched = msgs || []
-      const readSet = new Set((reads || []).map(r => r.message_id))
-      const topLevel = fetched.filter(m => !m.parent_message_id)
-      const repliesMap = {}
-      fetched.filter(m => m.parent_message_id).forEach(r => {
-        if (!repliesMap[r.parent_message_id]) repliesMap[r.parent_message_id] = []
-        repliesMap[r.parent_message_id].push(r)
-      })
-      const count = topLevel.filter(m => {
-        if (m.recipient_type === 'group' && m.sender_id !== user.id && !parseGroupMemberIds(m).includes(user.id)) return false
-        const isUnreadMsg = m.sender_id !== user.id && !readSet.has(m.id)
-        const hasUnreadReplies = (repliesMap[m.id] || []).some(r => !readSet.has(r.id) && r.sender_id !== user.id)
-        return isUnreadMsg || hasUnreadReplies
-      }).length
-      setUnreadCount(count)
-    } catch (e) { /* ignore */ }
+  // ── Unread count (badge) ────────────────────────────────────────────────────
+  // Uses countUnreadThreads so the badge follows exactly the same visibility
+  // rules as MessageTab (which overwrites this count once it mounts).
+  // The loader keeps a light copy of recent messages and only asks the database
+  // for rows newer than what it already has, so each 30s poll is ~free.
+  const badgeLoaderRef = useRef(null)
+  if (!badgeLoaderRef.current) badgeLoaderRef.current = createUnreadBadgeLoader(supabase, countUnreadThreads)
+  const tabRef = useRef('clock')
+  tabRef.current = tab
+
+  async function loadUnreadCount(u, p, opts) {
+    if (!u) return
+    const count = await badgeLoaderRef.current.load(u, p, opts)
+    if (count != null) setUnreadCount(count)
+  }
+  // Timers/subscriptions outlive renders, so read the latest profile via ref.
+  // While the Messages tab is open, MessageTab does its own syncing and reports
+  // the count, so the page stays out of the way (no duplicate queries).
+  function pollUnread() {
+    if (tabRef.current === 'messages') return Promise.resolve()
+    return loadUnreadCount(user, profileRef.current)
   }
 
+  // Recount once the profile arrives (visibility rules depend on its role).
+  useEffect(() => {
+    if (user && profile) loadUnreadCount(user, profile)
+  }, [user, profile?.default_role, profile?.affiliation])
+
+  // Leaving the Messages tab: reads were just made there, so re-verify them
+  // once and recount.
+  const prevTabRef = useRef(tab)
+  useEffect(() => {
+    const was = prevTabRef.current
+    prevTabRef.current = tab
+    if (was === 'messages' && tab !== 'messages' && user) {
+      loadUnreadCount(user, profileRef.current, { forceReads: true })
+    }
+  }, [tab])
+
   // ── Poll unread count every 30s so the badge stays current ──
+  // Skip polling while the tab is hidden (saves egress); catch up on return.
   useEffect(() => {
     pollUnread()
-    const id = setInterval(pollUnread, 30000)
-    return () => clearInterval(id)
+    const id = setInterval(() => {
+      if (document.visibilityState === 'visible') pollUnread()
+    }, 30000)
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') pollUnread()
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => {
+      clearInterval(id)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
   }, [user])
 
   // ── Real-time subscription: update badge immediately when new messages arrive ──
+  // The INSERT payload already contains the row, so it is folded into the loader
+  // directly (no query). Read receipts for this user (e.g. read on another
+  // device) are applied the same way.
   useEffect(() => {
     if (!user) return
     const channel = supabase
@@ -919,7 +1004,21 @@ function VolunteerPageInner() {
         event: 'INSERT',
         schema: 'public',
         table: 'messages',
-      }, () => { pollUnread() })
+      }, (payload) => {
+        if (tabRef.current === 'messages') return // MessageTab handles it
+        const count = badgeLoaderRef.current.ingest(payload?.new, user, profileRef.current)
+        if (count != null) setUnreadCount(count)
+      })
+      .on('postgres_changes', {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'message_reads',
+        filter: `user_id=eq.${user.id}`,
+      }, (payload) => {
+        if (tabRef.current === 'messages') return
+        const count = badgeLoaderRef.current.ingestRead(payload?.new?.message_id, user, profileRef.current)
+        if (count != null) setUnreadCount(count)
+      })
     channel.subscribe()
     return () => { supabase.removeChannel(channel) }
   }, [user])
@@ -932,7 +1031,7 @@ function VolunteerPageInner() {
 
     const { data: profileData } = await supabase
       .from('profiles')
-      .select('id, full_name, role, default_role, affiliation, team, license_exp, bls_exp, dea_exp, tb_exp')
+      .select('id, full_name, role, default_role, affiliation, license_exp, bls_exp, dea_exp, tb_exp')
       .eq('id', user.id)
       .single()
     setProfile(profileData)
@@ -967,31 +1066,7 @@ function VolunteerPageInner() {
      setLoading(false)
 
     // Seed the unread message count badge immediately on load
-    const { data: allMsgs } = await supabase
-      .from('messages')
-      .select('id, sender_id, recipient_type, recipient_role, recipient_volunteer_id, parent_message_id')
-      .order('created_at', { ascending: false })
-      .limit(MSG_PAGE_SIZE * 2)
-    const { data: reads } = await supabase
-      .from('message_reads')
-      .select('message_id')
-      .eq('user_id', user.id)
-    const readSet = new Set((reads || []).map(r => r.message_id))
-    const msgs = allMsgs || []
-    // Count top-level threads where there's at least one unread message from someone else
-    const topLevel = msgs.filter(m => !m.parent_message_id)
-    const repliesMap = {}
-    msgs.filter(m => m.parent_message_id).forEach(r => {
-      if (!repliesMap[r.parent_message_id]) repliesMap[r.parent_message_id] = []
-      repliesMap[r.parent_message_id].push(r)
-    })
-    const count = topLevel.filter(m => {
-      if (m.recipient_type === 'group' && m.sender_id !== user.id && !parseGroupMemberIds(m).includes(user.id)) return false
-      const isUnreadMsg = m.sender_id !== user.id && !readSet.has(m.id)
-      const hasUnreadReplies = (repliesMap[m.id] || []).some(r => !readSet.has(r.id) && r.sender_id !== user.id)
-      return isUnreadMsg || hasUnreadReplies
-    }).length
-    setUnreadCount(count)
+    loadUnreadCount(user, profileData)
 
     /*const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Denver' })
     const { data: lunch } = await supabase
@@ -1028,11 +1103,25 @@ function VolunteerPageInner() {
         .neq('status', 'denied')
         .gte('callout_date', today)
         .order('callout_date', { ascending: true }),
-      supabase
-        .from('shift_cover_requests')
-        .select('id, callout_id, status, callout:callouts!shift_cover_requests_callout_id_fkey(callout_date, day_of_week, shift_time, role, volunteer_id)')
-        .eq('volunteer_id', userId)
-        .eq('status', 'approved'),
+        supabase
+            .from('shift_cover_requests')
+            .select(`
+                    id,
+                    callout_id,
+                    status,
+                    shift_date,
+                    shift_time,
+                    role,
+                    callout:callouts!shift_cover_requests_callout_id_fkey(
+                      callout_date,
+                      day_of_week,
+                      shift_time,
+                      role,
+                      volunteer_id
+                    )
+                  `)
+            .eq('volunteer_id', userId)
+            .eq('status', 'approved'),
     ])
     
     setSchedule(sched || [])
@@ -1047,14 +1136,30 @@ function VolunteerPageInner() {
         .in('id', volunteerIds)
       ;(profiles || []).forEach(p => { volunteerNames[p.id] = p.full_name })
     }
-    
-    const coversWithNames = (myCoverReqs || []).map(r => ({
-      ...r,
-      callout: r.callout ? {
-        ...r.callout,
-        volunteer: { full_name: volunteerNames[r.callout.volunteer_id] || null }
-      } : null
-    }))
+
+      const coversWithNames = (myCoverReqs || []).map(request => {
+          const shift = request.callout !== null
+              ? {
+                  ...request.callout,
+                  source: 'callout',
+                  volunteer: {
+                      full_name:
+                          volunteerNames[request.callout.volunteer_id] || null,
+                  },
+              }
+              : {
+                  source: 'clinic_opening',
+                  callout_date: request.shift_date,
+                  shift_time: request.shift_time,
+                  role: request.role,
+                  volunteer: null,
+              }
+
+          return {
+              ...request,
+              callout: shift,
+          }
+      })
     
     setApprovedCovers(
       coversWithNames.filter(r => r.callout?.callout_date >= today)
@@ -1071,21 +1176,127 @@ function VolunteerPageInner() {
     setMyCoverRequests([])
 
     const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Denver' })
-    const [{ data: openSubs }, { data: myCoverReqs }] = await Promise.all([
-      supabase
-        .from('callouts')
-        .select('id, callout_date, day_of_week, shift_time, role, volunteer:profiles!callouts_volunteer_id_fkey(full_name)')
-        .eq('status', 'approved')
-        .is('covered_by', null)
-        .gte('callout_date', today)
-        .order('callout_date', { ascending: true }),
-      supabase
-        .from('shift_cover_requests')
-        .select('callout_id, status')
-        .eq('volunteer_id', user.id),
-    ])
+      const [
+          { data: openSubs },
+          { data: myCoverReqs },
+          { data: allSchedule },
+          { data: approvedClinicCovers },
+          { data: closedDates },
+      ] = await Promise.all([
+          // Existing approved call-outs
+          supabase
+              .from('callouts')
+              .select('id, callout_date, day_of_week, shift_time, role, volunteer:profiles!callouts_volunteer_id_fkey(full_name)')
+              .eq('status', 'approved')
+              .is('covered_by', null)
+              .gte('callout_date', today)
+              .order('callout_date', { ascending: true }),
 
-    setOpenShifts((openSubs || []).map(c => ({ ...c, profiles: c.volunteer })))
+          // Current volunteer's requests
+          supabase
+              .from('shift_cover_requests')
+              .select('callout_id, shift_date, shift_time, role, status')
+              .eq('volunteer_id', user.id),
+
+          // Recurring staffing used to calculate openings
+          supabase
+              .from('schedule')
+              .select('volunteer_id, day_of_week, shift_time, role, start_date, end_date, week_pattern'),
+
+          // One-time Clinic Openings already approved
+          supabase
+              .from('shift_cover_requests')
+              .select('volunteer_id, shift_date, shift_time, role')
+              .is('callout_id', null)
+              .eq('status', 'approved'),
+
+          // Dates the clinic is closed — no shifts can be picked up on these
+          supabase
+              .from('closed_dates')
+              .select('start_date, end_date, name')
+              .or(`end_date.gte.${today},and(end_date.is.null,start_date.gte.${today})`),
+      ])
+
+      const [year, month, day] = today.split('-').map(Number)
+      const todayUtc = new Date(Date.UTC(year, month - 1, day))
+      const possibleOpenings = []
+
+      for (let offset = 0; offset <= 7; offset++) {
+          const date = new Date(todayUtc)
+          date.setUTCDate(todayUtc.getUTCDate() + offset)
+
+          const weekday = date.getUTCDay()
+          if (weekday < 1 || weekday > 5) continue
+
+          const dateStr = date.toISOString().slice(0, 10)
+          if (isClinicClosed(dateStr, closedDates)) continue // clinic closed — nothing to staff
+
+          possibleOpenings.push({
+              date: dateStr,
+              day: DAYS[weekday - 1].toLowerCase(),
+          })
+      }
+
+      const clinicOpenings = []
+
+      for (const { date, day } of possibleOpenings) {
+          for (const shift of SHIFTS) {
+              for (const role of Object.keys(ROLE_SUGGESTIONS)) {
+                  const capacity = getRoleCapacity(day, shift, role)
+                  if (!capacity) continue
+
+                  const scheduledCount = (allSchedule || []).filter(s =>
+                      s.day_of_week === day &&
+                      s.shift_time === shift &&
+                      s.role === role &&
+                      (!s.start_date || s.start_date <= date) &&
+                      (!s.end_date || s.end_date >= date) &&
+                      isActiveThisWeek(date, s.week_pattern)
+                  ).length
+
+                  const approvedCoverCount = (approvedClinicCovers || []).filter(r =>
+                      r.shift_date === date &&
+                      r.shift_time === shift &&
+                      r.role === role
+                  ).length
+
+                  const openings = Math.max(
+                      capacity - scheduledCount - approvedCoverCount,
+                      0
+                  )
+
+                  if (openings > 0) {
+                      clinicOpenings.push({
+                          source: 'clinic_opening',
+                          callout_date: date,
+                          day_of_week: day,
+                          shift_time: shift,
+                          role,
+                          openings,
+                      })
+                  }
+              }
+          }
+      }
+
+
+      const mergedOpenings = [
+          ...(openSubs || [])
+              .filter(c => !isClinicClosed(c.callout_date, closedDates))
+              .map(c => ({
+              ...c,
+              source: 'callout',
+              profiles: c.volunteer,
+              openings: 1,
+          })),
+          ...clinicOpenings,
+      ].sort((a, b) =>
+          a.callout_date.localeCompare(b.callout_date) ||
+          SHIFTS.indexOf(a.shift_time) - SHIFTS.indexOf(b.shift_time) ||
+          (a.role || '').localeCompare(b.role || '')
+      )
+      setOpenShifts(mergedOpenings)
+
     setMyCoverRequests(myCoverReqs || [])
 
     setCalloutLoading(false)
@@ -1265,37 +1476,93 @@ function VolunteerPageInner() {
     }
   }
 
-  async function handleRequestCover(calloutId) {
-    // Find the open shift being requested
-    const openShift = openShifts.find(s => s.id === calloutId)
-    if (openShift) {
-      const shiftDate = openShift.callout_date                        // e.g. "2025-09-10"
-      const shiftTime = openShift.shift_time                          // e.g. "10-2"
-      const dayName   = openShift.day_of_week                         // e.g. "tuesday"
-
-      // 1. Check regular schedule — same day + same shift_time
-      const scheduleConflict = schedule.some(
-        s => s.day_of_week === dayName && s.shift_time === shiftTime
-      )
-      if (scheduleConflict) {
-        showToast("You're already scheduled for that shift.", 'error')
-        return
-      }
-
-      // 2. Check already-approved covers — same date + same shift_time
-      const coverConflict = approvedCovers.some(
-        r => r.callout?.callout_date === shiftDate && r.callout?.shift_time === shiftTime
-      )
-      if (coverConflict) {
-        showToast("You're already covering a shift at that time.", 'error')
-        return
-      }
+    function getOpeningKey(opening) {
+        if (opening.source === 'callout') {
+            return `callout:${opening.id}`
+        }
+        return `clinic:${opening.callout_date}:${opening.shift_time}:${opening.role}`
     }
 
-    setRequestingCoverId(calloutId)
-    const { error } = await supabase.from('shift_cover_requests').insert({ callout_id: calloutId, volunteer_id: user.id })
-    if (error) showToast(error.message, 'error')
-    else { showToast('Cover request submitted!', 'success'); setMyCoverRequests(prev => [...prev, { callout_id: calloutId, status: 'pending' }]) }
+    async function handleRequestCover(opening) {
+    // Find the open shift being requested
+
+    const isCallout = opening.source === 'callout'
+    const openingKey = getOpeningKey(opening)
+
+    const openShift = openShifts.find(shift => getOpeningKey(shift) === openingKey)
+
+    if (!openShift) {
+        showToast("This shift has been taken or is no longer available.", "error")
+        return
+    }
+
+    const shiftDate = openShift.callout_date                        // e.g. "2025-09-10"
+    const shiftTime = openShift.shift_time                          // e.g. "10-2"
+    const dayName   = openShift.day_of_week                         // e.g. "tuesday"
+
+    // 0. Re-check closures at submit time (the list may be stale)
+    const { data: closures } = await supabase
+        .from('closed_dates')
+        .select('start_date, end_date, name')
+        .or(`end_date.gte.${shiftDate},and(end_date.is.null,start_date.gte.${shiftDate})`)
+    if (isClinicClosed(shiftDate, closures)) {
+        showToast("The clinic is closed on that date, so this shift can't be picked up.", 'error')
+        setOpenShifts(prev => prev.filter(s => s.callout_date !== shiftDate))
+        return
+    }
+
+    // 1. Check regular schedule — same day + same shift_time
+    const scheduleConflict = schedule.some(
+        s => s.day_of_week === dayName && s.shift_time === shiftTime
+    )
+    if (scheduleConflict) {
+        showToast("You're already scheduled for that shift.", 'error')
+        return
+    }
+
+    // 2. Check already-approved covers — same date + same shift_time
+
+    const clinicCoverConflict = myCoverRequests.some(r =>
+        r.callout_id === null &&
+        r.status === 'approved' &&
+        r.shift_date === shiftDate &&
+        r.shift_time === shiftTime
+    )
+
+    const coverConflict = approvedCovers.some(
+        r => r.callout?.callout_date === shiftDate && r.callout?.shift_time === shiftTime
+    ) || clinicCoverConflict
+
+
+    if (coverConflict) {
+        showToast("You're already covering a shift at that time.", 'error')
+        return
+    }
+
+
+    setRequestingCoverId(openingKey)
+
+    const request = isCallout
+        ? {
+            callout_id: opening.id,
+            volunteer_id: user.id,
+        } : {
+            callout_id: null,
+            volunteer_id: user.id,
+            shift_date: opening.callout_date,
+            shift_time: opening.shift_time,
+            role: opening.role,
+        }
+
+    const { error } = await supabase.from('shift_cover_requests').insert(request)
+
+    if (error) {
+        showToast(error.message, 'error')
+    } else {
+        showToast('Cover request submitted!', 'success')
+        setMyCoverRequests(prev => [...prev, { ...request, status: 'pending' }])
+    }
+
     setRequestingCoverId(null)
   }
 
@@ -1374,7 +1641,7 @@ function VolunteerPageInner() {
     ['schedule', 'Schedule'],
     ['callout', 'Call-Out'],
     ['messages', 'Messages'],
-    ...(profile?.team ? [['tasks', 'Tasks']] : []),
+    ...(TASK_TEAMS.includes(profile?.default_role) ? [['tasks', 'Tasks']] : []),
     ['account', 'Account'],
     ...(trainingAvailable ? [['training', 'Training']] : []),
     ...(surveyOpen ? [['feedback', 'Feedback']] : []),
@@ -1411,7 +1678,7 @@ function VolunteerPageInner() {
   // the admin page and the OSSM page, so this builds a list rather than
   // picking a single destination.
   const switchViewItems = [
-    ...(profile?.role === 'admin'
+    ...(profile?.role === 'admin' && profile?.default_role !== 'Office Manager'
       ? [{ key: 'admin', label: 'Switch View', onClick: () => { window.location.href = '/admin' } }]
       : profile?.default_role === 'Clinical Supervisor' || profile?.default_role === 'Office Manager'
       ? [{ key: 'clinical-supervisor', label: 'Switch View', onClick: () => { window.location.href = '/clinical-supervisor' } }]
@@ -1504,7 +1771,7 @@ function VolunteerPageInner() {
               }}
             >
               <img
-                src="/logo2.png"
+                src="/logos/logo2-96.webp"
                 alt="Account"
                 style={{ width: '48px', height: '48px', objectFit: 'contain', borderRadius: '10px' }}
               />
@@ -1984,19 +2251,37 @@ function VolunteerPageInner() {
               ) : openShifts.length === 0 ? <p style={{ color: 'var(--muted)', fontSize: '0.9rem' }}>No open shifts right now.</p> : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                   {openShifts.map(c => {
-                    const myReq = myCoverRequests.find(r => r.callout_id === c.id)
-                    const isApproved = myReq?.status === 'approved'
+                      const myReq = myCoverRequests.find(r =>
+                          c.source === 'callout'
+                              ? r.callout_id === c.id
+                              : r.callout_id === null &&
+                              r.shift_date === c.callout_date &&
+                              r.shift_time === c.shift_time &&
+                              r.role === c.role
+                      )
+                      const isClinicOpening = c.source === 'clinic_opening'
+                      const isApproved = myReq?.status === 'approved'
                     return (
-                      <div key={c.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.75rem 1rem', background: 'var(--bg)', borderRadius: '8px', border: `1px solid ${isApproved ? 'rgba(74,222,128,0.4)' : 'var(--border)'}`, flexWrap: 'wrap', gap: '0.75rem' }}>
+                      <div key={getOpeningKey(c)} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.75rem 1rem',
+                          background: isClinicOpening
+                              ? 'rgba(2,65,107,0.05)'
+                              : 'var(--bg)',
+                          borderRadius: '8px', border: `1px solid ${isApproved ? 'rgba(74,222,128,0.4)' : 'var(--border)'}`, flexWrap: 'wrap', gap: '0.75rem' }}>
                         <div>
                           <p style={{ fontWeight: 600, fontSize: '0.9rem' }}>{c.callout_date}<span style={{ marginLeft: '0.5rem', fontFamily: 'DM Mono, monospace', fontSize: '0.82rem', color: 'var(--muted)' }}>{c.shift_time}</span></p>
-                          <p style={{ color: 'var(--muted)', fontSize: '0.82rem', textTransform: 'capitalize' }}>{c.day_of_week}{c.role ? ` · ${c.role}` : ''}{c.profiles?.full_name ? ` · ${c.profiles.full_name} calling out` : ''}</p>
+                            {isClinicOpening && (
+                                <span style={{ color: 'var(--accent)', fontWeight: 400 }}>
+                                    {' · '}
+                                    {c.openings} opening{c.openings === 1 ? '' : 's'} available
+                                </span>
+                            )}
+                            <p style={{ color: 'var(--muted)', fontSize: '0.82rem', textTransform: 'capitalize' }}>{c.day_of_week}{c.role ? ` · ${c.role}` : ''}{c.profiles?.full_name ? ` · ${c.profiles.full_name} calling out` : ''}</p>
                         </div>
                         {isApproved
                           ? <span style={{ fontSize: '0.8rem', padding: '0.25rem 0.7rem', borderRadius: '100px', background: 'rgba(74,222,128,0.12)', color: 'var(--accent)', border: '1px solid rgba(74,222,128,0.3)', fontWeight: 600 }}>✓ You're covering</span>
                           : myReq
                             ? <span style={{ fontSize: '0.8rem', padding: '0.25rem 0.7rem', borderRadius: '100px', background: 'rgba(96,165,250,0.1)', color: '#60a5fa', border: '1px solid rgba(96,165,250,0.3)', fontWeight: 500 }}>Requested</span>
-                            : <button onClick={() => handleRequestCover(c.id)} disabled={requestingCoverId === c.id} style={{ padding: '0.35rem 0.9rem', background: 'var(--accent)', color: '#fff', border: 'none', borderRadius: '6px', fontSize: '0.82rem', fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif' }}>{requestingCoverId === c.id ? '...' : 'I can cover'}</button>}
+                            : <button onClick={() => handleRequestCover(c)} disabled={requestingCoverId === getOpeningKey(c)} style={{ padding: '0.35rem 0.9rem', background: 'var(--accent)', color: '#fff', border: 'none', borderRadius: '6px', fontSize: '0.82rem', fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif' }}>{requestingCoverId === getOpeningKey(c) ? '...' : 'I can cover'}</button>}
                       </div>
                     )
                   })}
@@ -2023,8 +2308,8 @@ function VolunteerPageInner() {
           />
         )}
 
-        {tab === 'tasks' && (
-          <VolunteerTasks userId={user.id} team={profile?.team} />
+        {tab === 'tasks' && TASK_TEAMS.includes(profile?.default_role) && (
+          <VolunteerTasks userId={user.id} defaultRole={profile?.default_role} />
         )}
 
         {/* ── TRAINING TAB ─────────────────────────────────────────────────── */}
