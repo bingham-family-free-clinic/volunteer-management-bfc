@@ -2592,7 +2592,15 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     const { error: profileErr } = await supabase.from('profiles').insert(
       buildProfileInsert(fnData.user.id, applicant, affil, form)
     )
+
     if (profileErr) { msg(profileErr.message, 'error'); return null }
+
+    if(form?.defaultRole){
+      const { error: trainingErr} = await supabase.from('person_role_qualifications')
+                                                  .insert({'person_id': fnData.user.id, 'role': form.defaultRole, 'qualification': 'Trainee'});
+      if(trainingErr) {msg('Error setting trainee role (profile still created): ' + trainingError.message, 'error');}
+    }
+
     return fnData.user.id
   }
 
