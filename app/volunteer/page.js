@@ -2683,7 +2683,7 @@ function VolunteerPageInner() {
               <div style={{ marginTop: '1.25rem', paddingTop: '1.25rem', borderTop: '1px solid var(--border)' }}>
                 <h2 style={{ fontWeight: 600, fontSize: '1.05rem', marginBottom: '0.3rem' }}>Profile Picture</h2>
                 <p style={{ fontSize: '0.82rem', color: 'var(--muted)', marginBottom: '0.9rem', lineHeight: 1.5 }}>
-                  This will be used for your prfile picture on the portal, and your badge picture.
+                  This will be used for your prfile picture on the portal, and your badge picture. Crop the image so your face is in the center.
                 </p>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
                   {ONBOARDING_DOCS.filter(i => i.key === 'profile_picture').map(item => renderOnboardingDocCard(item))}

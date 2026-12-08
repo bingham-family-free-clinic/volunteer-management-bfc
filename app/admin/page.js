@@ -679,6 +679,9 @@ export default function AdminPage() {
 
   // ── Volunteer tab state ─────────────────────────────────────────────────────
   const [selectedVolunteer, setSelectedVolunteer]       = useState(null)
+  // Remembers which tab a volunteer profile was opened from, so the detail
+  // view's Back button can return there instead of always the Volunteers list.
+  const volunteerReturnTab = useRef('volunteers')
   const [editing, setEditing]                           = useState(false)
   const [showInactive, setShowInactive]                 = useState(false)
   const [statusForm, setStatusForm]                     = useState({ status: 'active', status_reason: '' })
@@ -1545,6 +1548,7 @@ export default function AdminPage() {
   const visiblePendingHours = labVolunteerIds ? pendingHours.filter(h => labVolunteerIds.has(h.volunteer_id)) : pendingHours
 
   function openVolunteer(v) {
+    volunteerReturnTab.current = tab
     setTab('volunteers')
     setSelectedVolunteer(v)
     setEditForm({
@@ -2717,7 +2721,7 @@ export default function AdminPage() {
         {/* ── VOLUNTEER DETAIL ───────────────────────────────────────────────── */}
         {tab === 'volunteers' && selectedVolunteer && (
           <div style={card}>
-            <button onClick={() => setSelectedVolunteer(null)} style={{ background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: '0.875rem', marginBottom: '1.25rem', padding: 0, fontFamily: 'DM Sans, sans-serif' }}>← Back</button>
+            <button onClick={() => switchTab(volunteerReturnTab.current)} style={{ background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: '0.875rem', marginBottom: '1.25rem', padding: 0, fontFamily: 'DM Sans, sans-serif' }}>← Back</button>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
                 {/* Profile photo: clicking always opens the file picker */}
