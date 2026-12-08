@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from 'react'
 import { supabase } from '../lib/supabase'
 import { getMountainNow } from '../lib/timeUtils'
 import { TASK_TEAMS as TEAMS } from '../lib/constants'
+import { logTaskAudit } from '../lib/taskAudit'
 
 // ── Constants ────────────────────────────────────────────────────────────────
 const STATUS_META = {
@@ -142,18 +143,33 @@ function AdminTaskRow({ task, currentUserId, allMembers, onUpdate, onDelete, sho
 
   async function saveNotes() {
     setSavingNotes(true)
+    const notesChanged = notesVal !== (task.notes || '')
     const { error } = await supabase.from('tasks').update({ notes: notesVal }).eq('id', task.id)
     if (error) showToast(error.message, 'error')
-    else { onUpdate(task.id, { notes: notesVal }); setEditingNotes(false) }
+    else {
+      onUpdate(task.id, { notes: notesVal })
+      setEditingNotes(false)
+      if (notesChanged) {
+        const change = task.notes ? (notesVal ? 'Notes updated' : 'Notes removed') : 'Notes added'
+        await logTaskAudit(supabase, currentUserId, task, 'edited_task_notes', change)
+      }
+    }
     setSavingNotes(false)
   }
 
   async function saveName() {
     if (!nameVal.trim()) return
     setSavingName(true)
-    const { error } = await supabase.from('tasks').update({ name: nameVal.trim() }).eq('id', task.id)
+    const nextName = nameVal.trim()
+    const { error } = await supabase.from('tasks').update({ name: nextName }).eq('id', task.id)
     if (error) showToast(error.message, 'error')
-    else { onUpdate(task.id, { name: nameVal.trim() }); setEditingName(false) }
+    else {
+      onUpdate(task.id, { name: nextName })
+      setEditingName(false)
+      if (nextName !== task.name) {
+        await logTaskAudit(supabase, currentUserId, task, 'edited_task_name', `Name changed: ${task.name} → ${nextName}`, nextName)
+      }
+    }
     setSavingName(false)
   }
 
@@ -165,9 +181,15 @@ function AdminTaskRow({ task, currentUserId, allMembers, onUpdate, onDelete, sho
 
   async function changeDueDate(newDate) {
     setUpdatingDue(true)
-    const { error } = await supabase.from('tasks').update({ due_date: newDate || null }).eq('id', task.id)
+    const nextDate = newDate || null
+    const { error } = await supabase.from('tasks').update({ due_date: nextDate }).eq('id', task.id)
     if (error) showToast(error.message, 'error')
-    else onUpdate(task.id, { due_date: newDate || null })
+    else {
+      onUpdate(task.id, { due_date: nextDate })
+      if (nextDate !== task.due_date) {
+        await logTaskAudit(supabase, currentUserId, task, 'edited_task_due_date', `Due date changed: ${task.due_date || 'none'} → ${nextDate || 'none'}`)
+      }
+    }
     setUpdatingDue(false)
   }
 
@@ -191,7 +213,12 @@ function AdminTaskRow({ task, currentUserId, allMembers, onUpdate, onDelete, sho
     setUpdatingAssignee(true)
     const { error } = await supabase.from('tasks').update(changes).eq('id', task.id)
     if (error) showToast(error.message, 'error')
-    else onUpdate(task.id, changes)
+    else {
+      onUpdate(task.id, changes)
+      const oldMember = allMembers.find(m => m.id === task.assignee_id) || task.assignee
+      const newMember = allMembers.find(m => m.id === (newId || null))
+      await logTaskAudit(supabase, currentUserId, task, 'edited_task_assignee', `Assignee changed: ${oldMember?.full_name || 'Unassigned'} → ${newMember?.full_name || 'Unassigned'}`)
+    }
     setUpdatingAssignee(false)
   }
 
