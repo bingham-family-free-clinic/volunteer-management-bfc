@@ -21,6 +21,13 @@ import { MessageTab } from '../../components/MessageTab'
 
 export const dynamic = 'force-dynamic'
 
+// Signed avatar URLs keyed by storage path. Reusing the same URL across loads
+// lets the browser serve the image from its cache and avoids re-signing every
+// time the volunteer list refreshes. Entries are refreshed after the TTL so a
+// replaced avatar (same path, new contents) still appears reasonably soon.
+const AVATAR_URL_TTL_MS = 10 * 60 * 1000
+const avatarUrlCache = new Map() // path -> { url, signedAt }
+
 const DAYS = ['monday','tuesday','wednesday','thursday','friday']
 
 // ── Pagination page sizes ────────────────────────────────────────────────────
@@ -822,6 +829,11 @@ export default function AdminPage() {
   const [profilePhotoHover, setProfilePhotoHover]     = useState(false)
   const photoInputRef = useRef(null)
 
+  // Avatars for the Volunteers list: { [profileId]: signedUrl }, plus the ids
+  // whose image failed to load so their card falls back to the name initial.
+  const [volunteerPhotoUrls, setVolunteerPhotoUrls]   = useState({})
+  const [failedPhotoIds, setFailedPhotoIds]           = useState({})
+
   // ── Stable style objects ────────────────────────────────────────────────────
   const card        = { background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: '12px', padding: '1.5rem' }
   const inputStyle  = { width: '100%', padding: '0.75rem 1rem', background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: '8px', color: 'var(--text)', fontSize: '0.95rem', outline: 'none', fontFamily: 'DM Sans, sans-serif' }
@@ -914,7 +926,33 @@ export default function AdminPage() {
       .from('profiles')
       .select(PROFILE_LIST_COLS)
       .order('full_name')
-    setVolunteers(data || [])
+    const list = data || []
+    setVolunteers(list)
+    loadVolunteerPhotoUrls(list)
+  }
+
+  // Sign avatar URLs for the Volunteers list in one batched request, reusing
+  // any still-fresh URL from the cache. Rows without an avatar are skipped so
+  // those cards keep showing the name initial.
+  async function loadVolunteerPhotoUrls(list) {
+    const now = Date.now()
+    const paths = [...new Set((list || []).map(v => v.avatar_url).filter(Boolean))]
+    const stale = paths.filter(path => {
+      const hit = avatarUrlCache.get(path)
+      return !hit || now - hit.signedAt > AVATAR_URL_TTL_MS
+    })
+    if (stale.length) {
+      const { data: signed } = await supabase.storage.from('avatars').createSignedUrls(stale, 3600)
+      ;(signed || []).forEach(row => {
+        if (row?.path && row.signedUrl) avatarUrlCache.set(row.path, { url: row.signedUrl, signedAt: now })
+      })
+    }
+    const map = {}
+    ;(list || []).forEach(v => {
+      const hit = v.avatar_url ? avatarUrlCache.get(v.avatar_url) : null
+      if (hit?.url) map[v.id] = hit.url
+    })
+    setVolunteerPhotoUrls(prev => ({ ...prev, ...map }))
   }
 
   // Guest organizations + recent guest submissions. Tables may not exist yet
@@ -1257,11 +1295,19 @@ export default function AdminPage() {
 
   // ── Profile photo helpers ───────────────────────────────────────────────────
 
-  // Fetch a short-lived signed URL for a volunteer's avatar (called lazily on profile open)
+  // Fetch a short-lived signed URL for a volunteer's avatar (called lazily on
+  // profile open). Reuses the cached URL from the Volunteers list when fresh so
+  // the browser can serve the image from its cache.
   async function loadProfilePhoto(avatarPath) {
     if (!avatarPath) { setProfilePhotoUrl(null); return }
+    const hit = avatarUrlCache.get(avatarPath)
+    if (hit && Date.now() - hit.signedAt <= AVATAR_URL_TTL_MS) {
+      setProfilePhotoUrl(hit.url)
+      return
+    }
     setProfilePhotoLoading(true)
     const { data } = await supabase.storage.from('avatars').createSignedUrl(avatarPath, 3600)
+    if (data?.signedUrl) avatarUrlCache.set(avatarPath, { url: data.signedUrl, signedAt: Date.now() })
     setProfilePhotoUrl(data?.signedUrl || null)
     setProfilePhotoLoading(false)
   }
@@ -1283,7 +1329,17 @@ export default function AdminPage() {
 
       // Refresh signed URL
       const { data } = await supabase.storage.from('avatars').createSignedUrl(path, 3600)
-      setProfilePhotoUrl(data?.signedUrl || null)
+      const freshUrl = data?.signedUrl || null
+      setProfilePhotoUrl(freshUrl)
+      if (freshUrl) avatarUrlCache.set(path, { url: freshUrl, signedAt: Date.now() })
+      // Keep the Volunteers list in sync and clear any prior load failure.
+      setVolunteerPhotoUrls(prev => ({ ...prev, [selectedVolunteer.id]: freshUrl }))
+      setFailedPhotoIds(prev => {
+        if (!prev[selectedVolunteer.id]) return prev
+        const next = { ...prev }
+        delete next[selectedVolunteer.id]
+        return next
+      })
 
       // Patch local state
       const fresh = { ...selectedVolunteer, avatar_url: path }
@@ -2557,11 +2613,15 @@ export default function AdminPage() {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                   {volunteersTabList.map(v => {
                     const isInactive = (v.status ?? 'active') === 'inactive'
+                    const photoUrl   = failedPhotoIds[v.id] ? null : (volunteerPhotoUrls[v.id] || null)
                     return (
                       <div key={v.id} onClick={() => openVolunteer(v)} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border)', background: isInactive ? 'rgba(156,163,175,0.06)' : 'var(--bg)', cursor: 'pointer', opacity: isInactive ? 0.7 : 1 }} onMouseEnter={e => e.currentTarget.style.borderColor = 'var(--accent)'} onMouseLeave={e => e.currentTarget.style.borderColor = 'var(--border)'}>
                         <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
-                          <div style={{ width: 36, height: 36, borderRadius: '50%', background: 'var(--surface)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 600, color: isInactive ? 'var(--muted)' : 'var(--accent)' }}>
-                            {v.full_name?.charAt(0)}
+                          <div style={{ width: 36, height: 36, borderRadius: '50%', background: 'var(--surface)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 600, color: isInactive ? 'var(--muted)' : 'var(--accent)', overflow: 'hidden', flexShrink: 0 }}>
+                            {photoUrl
+                              ? <img src={photoUrl} alt={v.full_name} onError={() => setFailedPhotoIds(prev => ({ ...prev, [v.id]: true }))} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                              : v.full_name?.charAt(0)
+                            }
                           </div>
                           <div><p style={{ fontWeight: 500 }}>{v.full_name}</p><p style={{ fontSize: '0.8rem', color: 'var(--muted)' }}>{v.email}</p></div>
                         </div>
@@ -2678,7 +2738,7 @@ export default function AdminPage() {
                   {profilePhotoLoading || uploadingPhoto ? (
                     <span style={{ fontSize: '0.7rem', color: 'var(--muted)' }}>…</span>
                   ) : profilePhotoUrl ? (
-                    <img src={profilePhotoUrl} alt={selectedVolunteer.full_name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                    <img src={profilePhotoUrl} alt={selectedVolunteer.full_name} onError={() => setProfilePhotoUrl(null)} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                   ) : (
                     <span>{selectedVolunteer.full_name?.charAt(0)}</span>
                   )}

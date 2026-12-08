@@ -287,6 +287,14 @@ const RESUME_BUCKET = 'resumes'
 // Bucket holding a volunteer's real (displayed) profile picture.
 const AVATAR_BUCKET = 'avatars'
 
+// Signed avatar URLs keyed by storage path. Reusing the same URL across renders
+// lets the browser serve the image from its cache instead of re-downloading it,
+// and it keeps us from minting a fresh token on every load. Entries are re-signed
+// after AVATAR_URL_TTL_MS so a replaced avatar (same path, new contents) still
+// shows up reasonably soon and the URL never approaches its 1-hour expiry.
+const AVATAR_URL_TTL_MS = 10 * 60 * 1000
+const avatarUrlCache = new Map() // path -> { url, signedAt }
+
 // ─── Preparedness scoring ─────────────────────────────────────────────────────
 // Hard-coded 100-pt "preparedness" score for each of the six scored roles,
 // computed from the volunteer application. Only roles the applicant listed in
@@ -1636,6 +1644,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpen
   const [offloadingId,       setOffloadingId]       = useState(null)
   const [expandedId,         setExpandedId]         = useState(null)
   const [recentPhotoUrls,    setRecentPhotoUrls]    = useState({})   // { [applicantId]: signedUrl }
+  const [failedPhotoIds,     setFailedPhotoIds]     = useState({})   // { [applicantId]: true } — image failed, show initial
   const [recentFiles,        setRecentFiles]        = useState({})   // { [applicantId]: { [itemKey]: { path, files, loading?, error? } } }
   const [recentRemovingFile, setRecentRemovingFile] = useState(null) // { applicantId, itemKey, name } | null
   const [recentResume,       setRecentResume]       = useState({})   // { [applicantId]: { path, files, loading?, error? } }
@@ -2062,13 +2071,36 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpen
       .in('id', linked.map(a => a.volunteer_id))
     if (error || !profileRows) return
     const avatarById = new Map(profileRows.map(p => [p.id, p.avatar_url]))
-    const entries = await Promise.all(linked.map(async a => {
+
+    // Sign every avatar that isn't already cached (and still fresh) in one
+    // request instead of one per applicant.
+    const now = Date.now()
+    const paths = [...new Set(linked.map(a => avatarById.get(a.volunteer_id)).filter(Boolean))]
+    const stale = paths.filter(path => {
+      const hit = avatarUrlCache.get(path)
+      return !hit || now - hit.signedAt > AVATAR_URL_TTL_MS
+    })
+    if (stale.length) {
+      const { data: signed } = await supabase.storage.from(AVATAR_BUCKET).createSignedUrls(stale, 3600)
+      ;(signed || []).forEach(row => {
+        if (row?.path && row.signedUrl) avatarUrlCache.set(row.path, { url: row.signedUrl, signedAt: now })
+      })
+    }
+
+    const entries = linked.map(a => {
       const path = avatarById.get(a.volunteer_id)
       if (!path) return null
-      const { data } = await supabase.storage.from(AVATAR_BUCKET).createSignedUrl(path, 3600)
-      return data?.signedUrl ? [a.id, data.signedUrl] : null
-    }))
+      const hit = avatarUrlCache.get(path)
+      return hit?.url ? [a.id, hit.url] : null
+    })
     setRecentPhotoUrls(prev => ({ ...prev, ...Object.fromEntries(entries.filter(Boolean)) }))
+    setFailedPhotoIds(prev => {
+      const ids = entries.filter(Boolean).map(([id]) => id)
+      if (!ids.some(id => prev[id])) return prev
+      const next = { ...prev }
+      ids.forEach(id => delete next[id])
+      return next
+    })
   }
 
   async function loadChecklist(applicantId) {
@@ -4277,7 +4309,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpen
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
                   {/* Profile photo — opens the volunteer's profile */}
                   {(() => {
-                    const photoUrl   = recentPhotoUrls[a.id] || null
+                    const photoUrl   = failedPhotoIds[a.id] ? null : (recentPhotoUrls[a.id] || null)
                     const hasProfile = !!a.volunteer_id
                     return (
                       <div
@@ -4286,7 +4318,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpen
                         style={{ position: 'relative', width: 38, height: 38, borderRadius: '50%', background: C.primary + '22', border: `2px solid ${C.blue}55`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '1rem', color: C.blue, overflow: 'hidden', cursor: hasProfile ? 'pointer' : 'default', flexShrink: 0 }}
                       >
                         {photoUrl
-                          ? <img src={photoUrl} alt={a.full_name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                          ? <img src={photoUrl} alt={a.full_name} onError={() => setFailedPhotoIds(prev => ({ ...prev, [a.id]: true }))} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                           : <span>{a.full_name?.charAt(0)}</span>
                         }
                       </div>
