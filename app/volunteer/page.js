@@ -895,6 +895,7 @@ function VolunteerPageInner() {
   const [onboardingChecklist, setOnboardingChecklist] = useState(null)
   const [onboardingUploadingKey, setOnboardingUploadingKey] = useState(null)
   const [onboardingFiles, setOnboardingFiles] = useState({})                  // { [itemKey]: { path, files: [{ name, source }], loading?, error? } }
+  const [onboardingProfilePreview, setOnboardingProfilePreview] = useState(null) // object URL for the uploaded profile picture
   const [onboardingRemovingFile, setOnboardingRemovingFile] = useState(null) // { itemKey, name } | null
   const onboardingFileRefs = useRef({})
 
@@ -1561,6 +1562,39 @@ function VolunteerPageInner() {
     }
   }, [onboardingApp?.id, onboardingPathsKey])
 
+  // Loads a preview of the uploaded onboarding profile picture. The image is
+  // stored inside a zip (or as a single file), so pull the first image out and
+  // hand the card an object URL to render. Re-runs whenever the stored path
+  // changes, and revokes the previous URL to avoid leaking blobs.
+  const profilePictureDoc = ONBOARDING_UPLOAD_DOCS.find(i => i.key === 'profile_picture')
+  const profilePicturePath = profilePictureDoc ? onboardingChecklist?.[profilePictureDoc.urlKey] : null
+  useEffect(() => {
+    if (!profilePictureDoc || !profilePicturePath) { setOnboardingProfilePreview(null); return }
+    let cancelled = false
+    let objectUrl = null
+    ;(async () => {
+      try {
+        const blob = await fetchStoredBlob(supabase, profilePictureDoc.bucket, profilePicturePath)
+        let imageBlob = blob
+        if (/\.zip$/i.test(profilePicturePath)) {
+          const zip   = await JSZip.loadAsync(blob)
+          const entry = Object.values(zip.files).find(f => !f.dir)
+          if (!entry) { if (!cancelled) setOnboardingProfilePreview(null); return }
+          imageBlob = await entry.async('blob')
+        }
+        if (cancelled) return
+        objectUrl = URL.createObjectURL(imageBlob)
+        if (!cancelled) setOnboardingProfilePreview(objectUrl)
+      } catch {
+        if (!cancelled) setOnboardingProfilePreview(null)
+      }
+    })()
+    return () => {
+      cancelled = true
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [profilePicturePath])
+
   // ── Onboarding form documents (parking pass / confidentiality agreement) ──
   // The form page posts the PDF it generated back to us; we save it to the
   // item's bucket and point the checklist at it, exactly like an uploaded file
@@ -2181,6 +2215,7 @@ function VolunteerPageInner() {
   )
 
   const renderOnboardingDocCard = (item) => {
+                    const isProfilePicture = item.key === 'profile_picture'
                     const approved       = onboardingChecklist?.[item.key] === true
                     const isRequired     = onboardingRequiredKeys.includes(item.key)
                     // Form documents (parking pass / confidentiality agreement)
@@ -2241,8 +2276,10 @@ function VolunteerPageInner() {
                           border: `1px solid ${blueCard ? '#0369a155' : mutedCard ? '#d4d8df' : '#9ca3af'}`,
                           background: blueCard ? '#0369a108' : 'var(--surface)',
                           transition: 'all 0.15s',
+                          ...(isProfilePicture ? { display: 'flex', alignItems: 'center', gap: '0.85rem' } : {}),
                         }}
                       >
+                        <div style={isProfilePicture ? { flex: '1 1 auto', minWidth: 0 } : undefined}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                           <span style={{ fontSize: '0.9rem', fontWeight: blueCard ? 600 : 500, color: mutedCard ? '#858c95' : 'var(--text)' }}>
                             {item.label}
@@ -2429,6 +2466,28 @@ function VolunteerPageInner() {
                           )}
                         </div>
                           </>
+                        )}
+                        </div>
+                        {isProfilePicture && (
+                          <div
+                            aria-hidden="true"
+                            style={{
+                              flexShrink: 0,
+                              width: '64px',
+                              height: '64px',
+                              borderRadius: '50%',
+                              overflow: 'hidden',
+                              background: '#d4d8df',
+                            }}
+                          >
+                            {onboardingProfilePreview && (
+                              <img
+                                src={onboardingProfilePreview}
+                                alt="Profile picture preview"
+                                style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                              />
+                            )}
+                          </div>
                         )}
                       </div>
                     )
