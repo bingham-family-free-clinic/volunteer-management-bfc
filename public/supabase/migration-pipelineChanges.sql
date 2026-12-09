@@ -64,6 +64,7 @@ alter table public.onboarding_checklists
 alter table public.onboarding_checklists
   add column if not exists background_check           boolean not null default false,
   add column if not exists id_check                   boolean not null default false,
+  add column if not exists profile_picture            boolean not null default false,
   add column if not exists immunization               boolean not null default false,
   add column if not exists tb_test                    boolean not null default false,
   add column if not exists licenses_certifications    boolean not null default false,
@@ -72,6 +73,7 @@ alter table public.onboarding_checklists
   add column if not exists welcome_packet             boolean not null default false,
   add column if not exists background_check_url       text,
   add column if not exists id_check_url               text,
+  add column if not exists profile_picture_url        text,
   add column if not exists immunization_url           text,
   add column if not exists tb_test_url                text,
   add column if not exists licenses_url               text,
@@ -230,7 +232,7 @@ begin
   end if;
 
   if p_item_key is null or p_item_key not in (
-    'background_check', 'id_check', 'immunization', 'tb_test', 'licenses_certifications',
+    'background_check', 'id_check', 'profile_picture', 'immunization', 'tb_test', 'licenses_certifications',
     'confidentiality_agreement', 'parking_pass'
   ) then
     raise exception 'Unknown document type';
@@ -282,6 +284,7 @@ begin
   select case p_item_key
            when 'background_check'           then background_check_url
            when 'id_check'                   then id_check_url
+           when 'profile_picture'            then profile_picture_url
            when 'immunization'               then immunization_url
            when 'tb_test'                    then tb_test_url
            when 'licenses_certifications'    then licenses_url
@@ -302,6 +305,7 @@ begin
   update public.onboarding_checklists
      set background_check = case when p_item_key = 'background_check' then false else background_check end,
          id_check         = case when p_item_key = 'id_check' then false else id_check end,
+         profile_picture  = case when p_item_key = 'profile_picture' then false else profile_picture end,
          immunization     = case when p_item_key = 'immunization' then false else immunization end,
          tb_test          = case when p_item_key = 'tb_test' then false else tb_test end,
          licenses_certifications = case when p_item_key = 'licenses_certifications' then false else licenses_certifications end,
@@ -309,6 +313,7 @@ begin
          parking_pass     = case when p_item_key = 'parking_pass' then false else parking_pass end,
          background_check_url = case when p_item_key = 'background_check' then p_url else background_check_url end,
          id_check_url         = case when p_item_key = 'id_check' then p_url else id_check_url end,
+         profile_picture_url  = case when p_item_key = 'profile_picture' then p_url else profile_picture_url end,
          immunization_url     = case when p_item_key = 'immunization' then p_url else immunization_url end,
          tb_test_url          = case when p_item_key = 'tb_test' then p_url else tb_test_url end,
          licenses_url         = case when p_item_key = 'licenses_certifications' then p_url else licenses_url end,
@@ -373,7 +378,7 @@ begin
   end if;
 
   if p_item_key is null or p_item_key not in (
-    'background_check', 'id_check', 'immunization', 'tb_test', 'licenses_certifications'
+    'background_check', 'id_check', 'profile_picture', 'immunization', 'tb_test', 'licenses_certifications'
   ) then
     raise exception 'Unknown document type';
   end if;
@@ -403,6 +408,7 @@ begin
   select case p_item_key
            when 'background_check'         then background_check_url
            when 'id_check'                 then id_check_url
+           when 'profile_picture'          then profile_picture_url
            when 'immunization'             then immunization_url
            when 'tb_test'                  then tb_test_url
            when 'licenses_certifications'  then licenses_url
@@ -421,6 +427,7 @@ begin
   update public.onboarding_checklists
      set background_check_url = case when p_item_key = 'background_check' then p_url else background_check_url end,
          id_check_url         = case when p_item_key = 'id_check' then p_url else id_check_url end,
+         profile_picture_url  = case when p_item_key = 'profile_picture' then p_url else profile_picture_url end,
          immunization_url     = case when p_item_key = 'immunization' then p_url else immunization_url end,
          tb_test_url          = case when p_item_key = 'tb_test' then p_url else tb_test_url end,
          licenses_url         = case when p_item_key = 'licenses_certifications' then p_url else licenses_url end,
@@ -487,6 +494,13 @@ begin
 end
 $$;
 
+-- The profile picture is a single image per volunteer, stored in its own
+-- bucket like the other uploaded documents. Create it if it is missing so the
+-- new checklist item works without a manual dashboard step.
+insert into storage.buckets (id, name, public)
+values ('onboarding-profile-pictures', 'onboarding-profile-pictures', false)
+on conflict (id) do nothing;
+
 -- ─── 4. Volunteer storage access ─────────────────────────────────────────────
 -- Files are written to <application id>/<item key>-<timestamp>.zip by
 -- app/volunteer/page.js, matching the admin pipeline's path scheme. The two
@@ -506,6 +520,7 @@ create policy "Volunteers can read own onboarding documents"
     bucket_id = any (array[
       'onboarding-background-checks',
       'onboarding-ids',
+      'onboarding-profile-pictures',
       'onboarding-immunizations',
       'onboarding-tb-tests',
       'onboarding-licenses',
@@ -529,6 +544,7 @@ create policy "Volunteers can upload own onboarding documents"
     bucket_id = any (array[
       'onboarding-background-checks',
       'onboarding-ids',
+      'onboarding-profile-pictures',
       'onboarding-immunizations',
       'onboarding-tb-tests',
       'onboarding-licenses',
@@ -552,6 +568,7 @@ create policy "Volunteers can update own onboarding documents"
     bucket_id = any (array[
       'onboarding-background-checks',
       'onboarding-ids',
+      'onboarding-profile-pictures',
       'onboarding-immunizations',
       'onboarding-tb-tests',
       'onboarding-licenses',
@@ -569,6 +586,7 @@ create policy "Volunteers can update own onboarding documents"
     bucket_id = any (array[
       'onboarding-background-checks',
       'onboarding-ids',
+      'onboarding-profile-pictures',
       'onboarding-immunizations',
       'onboarding-tb-tests',
       'onboarding-licenses',
@@ -688,6 +706,7 @@ begin
         bucket_id = any (array[
           'onboarding-background-checks',
           'onboarding-ids',
+          'onboarding-profile-pictures',
           'onboarding-immunizations',
           'onboarding-tb-tests',
           'onboarding-licenses'
@@ -703,6 +722,7 @@ begin
         bucket_id = any (array[
           'onboarding-background-checks',
           'onboarding-ids',
+          'onboarding-profile-pictures',
           'onboarding-immunizations',
           'onboarding-tb-tests',
           'onboarding-licenses'
@@ -972,7 +992,7 @@ begin
   end if;
 
   if p_item_key is null or p_item_key not in (
-    'background_check', 'id_check', 'immunization', 'tb_test', 'licenses_certifications',
+    'background_check', 'id_check', 'profile_picture', 'immunization', 'tb_test', 'licenses_certifications',
     'confidentiality_agreement', 'parking_pass'
   ) then
     raise exception 'Unknown document type';
@@ -990,6 +1010,7 @@ begin
   update public.onboarding_checklists
      set background_check = case when p_item_key = 'background_check' then false else background_check end,
          id_check         = case when p_item_key = 'id_check' then false else id_check end,
+         profile_picture  = case when p_item_key = 'profile_picture' then false else profile_picture end,
          immunization     = case when p_item_key = 'immunization' then false else immunization end,
          tb_test          = case when p_item_key = 'tb_test' then false else tb_test end,
          licenses_certifications = case when p_item_key = 'licenses_certifications' then false else licenses_certifications end,
@@ -1042,7 +1063,7 @@ begin
   end if;
 
   if p_item_key is null or p_item_key not in (
-    'background_check', 'id_check', 'immunization', 'tb_test', 'licenses_certifications',
+    'background_check', 'id_check', 'profile_picture', 'immunization', 'tb_test', 'licenses_certifications',
     'confidentiality_agreement', 'parking_pass'
   ) then
     raise exception 'Unknown document type';
@@ -1061,6 +1082,7 @@ begin
   select case p_item_key
            when 'background_check'           then background_check_url
            when 'id_check'                   then id_check_url
+           when 'profile_picture'            then profile_picture_url
            when 'immunization'               then immunization_url
            when 'tb_test'                    then tb_test_url
            when 'licenses_certifications'    then licenses_url
@@ -1081,6 +1103,7 @@ begin
   update public.onboarding_checklists
      set background_check_url = case when p_item_key = 'background_check' then null else background_check_url end,
          id_check_url         = case when p_item_key = 'id_check' then null else id_check_url end,
+         profile_picture_url  = case when p_item_key = 'profile_picture' then null else profile_picture_url end,
          immunization_url     = case when p_item_key = 'immunization' then null else immunization_url end,
          tb_test_url          = case when p_item_key = 'tb_test' then null else tb_test_url end,
          licenses_url         = case when p_item_key = 'licenses_certifications' then null else licenses_url end,
@@ -1088,6 +1111,7 @@ begin
          parking_pass_url     = case when p_item_key = 'parking_pass' then null else parking_pass_url end,
          background_check = case when p_item_key = 'background_check' then false else background_check end,
          id_check         = case when p_item_key = 'id_check' then false else id_check end,
+         profile_picture  = case when p_item_key = 'profile_picture' then false else profile_picture end,
          immunization     = case when p_item_key = 'immunization' then false else immunization end,
          tb_test          = case when p_item_key = 'tb_test' then false else tb_test end,
          licenses_certifications = case when p_item_key = 'licenses_certifications' then false else licenses_certifications end,
@@ -1124,6 +1148,7 @@ create policy "Volunteers can delete own onboarding documents"
     bucket_id = any (array[
       'onboarding-background-checks',
       'onboarding-ids',
+      'onboarding-profile-pictures',
       'onboarding-immunizations',
       'onboarding-tb-tests',
       'onboarding-licenses',

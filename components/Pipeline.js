@@ -12,6 +12,7 @@ import {
   getRequiredDocKeys,
   hasSavedOnboardingPrefs,
 } from '../lib/onboardingDocs'
+import { squareImage } from '../lib/imageUtils'
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -199,6 +200,49 @@ async function readStoredFiles(supabase, bucket, path, volunteerFlagged, withDat
   return files
 }
 
+// Copies the onboarding "Profile Picture" document into the applicant's real
+// avatar slot (avatars bucket + profiles.avatar_url). Newest uploads are
+// appended to the document archive, so the last image is the one to use.
+// Returns the stored avatar path, or null when there is no picture on file.
+async function copyOnboardingProfilePicture(supabase, applicantId, volunteerId) {
+  const doc = ONBOARDING_DOCS.find(d => d.key === 'profile_picture')
+  if (!doc?.bucket || !doc?.urlKey || !volunteerId) return null
+
+  const { data, error } = await supabase
+    .from('onboarding_checklists')
+    .select(doc.urlKey)
+    .eq('applicant_id', applicantId)
+    .maybeSingle()
+  if (error) throw error
+
+  const storedPath = data?.[doc.urlKey]
+  if (!storedPath) return null
+
+  const files  = await readStoredFiles(supabase, doc.bucket, storedPath, false, true)
+  const images = files.filter(f => f.data && /^image\//.test(mimeForFileName(f.name)))
+  if (images.length === 0) return null
+
+  const photo      = images[images.length - 1]
+  const compressed = await squareImage(photo.data)
+  const path       = `${volunteerId}/avatar.jpg`
+  const { error: uploadError } = await supabase.storage
+    .from(AVATAR_BUCKET)
+    .upload(path, compressed, {
+      upsert: true,
+      contentType: 'image/jpeg',
+      cacheControl: '3600',
+    })
+  if (uploadError) throw uploadError
+
+  const { error: dbError } = await supabase
+    .from('profiles')
+    .update({ avatar_url: path })
+    .eq('id', volunteerId)
+  if (dbError) throw dbError
+
+  return path
+}
+
 // Pulls one file out of the stored document (for opening it in a tab).
 async function extractStoredFile(supabase, bucket, path, fileName) {
   const blob = await fetchStoredBlob(supabase, bucket, path)
@@ -239,6 +283,17 @@ const TOTAL_STEPS = 3
 // those are stored as a zip, with volunteer_applications.resume_url pointing
 // at it, exactly like the other onboarding documents.
 const RESUME_BUCKET = 'resumes'
+
+// Bucket holding a volunteer's real (displayed) profile picture.
+const AVATAR_BUCKET = 'avatars'
+
+// Signed avatar URLs keyed by storage path. Reusing the same URL across renders
+// lets the browser serve the image from its cache instead of re-downloading it,
+// and it keeps us from minting a fresh token on every load. Entries are re-signed
+// after AVATAR_URL_TTL_MS so a replaced avatar (same path, new contents) still
+// shows up reasonably soon and the URL never approaches its 1-hour expiry.
+const AVATAR_URL_TTL_MS = 10 * 60 * 1000
+const avatarUrlCache = new Map() // path -> { url, signedAt }
 
 // ─── Preparedness scoring ─────────────────────────────────────────────────────
 // Hard-coded 100-pt "preparedness" score for each of the six scored roles,
@@ -1544,7 +1599,7 @@ function AffiliationExtras({ onboardForm, setOnboardForm, labelStyle, inputStyle
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
+export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpenVolunteer }) {
 
   // ── Confirmation modal hook (lib/ConfirmDialog) ─────────────────────────
   const confirmAction = useConfirm()
@@ -1589,7 +1644,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
   const [offloadingId,       setOffloadingId]       = useState(null)
   const [expandedId,         setExpandedId]         = useState(null)
   const [recentPhotoUrls,    setRecentPhotoUrls]    = useState({})   // { [applicantId]: signedUrl }
-  const [recentPhotoUploading, setRecentPhotoUploading] = useState(null) // applicantId currently uploading
+  const [failedPhotoIds,     setFailedPhotoIds]     = useState({})   // { [applicantId]: true } — image failed, show initial
   const [recentFiles,        setRecentFiles]        = useState({})   // { [applicantId]: { [itemKey]: { path, files, loading?, error? } } }
   const [recentRemovingFile, setRecentRemovingFile] = useState(null) // { applicantId, itemKey, name } | null
   const [recentResume,       setRecentResume]       = useState({})   // { [applicantId]: { path, files, loading?, error? } }
@@ -1621,11 +1676,13 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     welcome_packet: false,
     parking_pass: false,
     id_check: false,
+    profile_picture: false,
     immunization: false,
     licenses_certifications: false,
     licenses_url: null,
     background_check_url: null,
     id_check_url: null,
+    profile_picture_url: null,
     confidentiality_url: null,
     immunization_url: null,
     tb_test_url: null,
@@ -1650,9 +1707,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
 
   // ── Applicant profile photo state ──────────────────────────────────────────
   const [applicantPhotoUrl,       setApplicantPhotoUrl]       = useState(null)
-  const [uploadingApplicantPhoto, setUploadingApplicantPhoto] = useState(false)
   const [applicantAvatarPath,     setApplicantAvatarPath]     = useState(null)
-  const applicantPhotoInputRef = useRef(null)
 
   useEffect(() => { loadAll(); loadStaffingContext() }, [])
 
@@ -1930,7 +1985,12 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     if (!compRes.error) {
       const completedApps = compRes.data || []
       setCompleted(completedApps)
-      if (completedApps.length > 0) await loadRecentChecklists(completedApps.map(a => a.id))
+      if (completedApps.length > 0) {
+        await Promise.all([
+          loadRecentChecklists(completedApps.map(a => a.id)),
+          loadRecentPhotos(completedApps),
+        ])
+      }
     }
     setLoading(false)
   }
@@ -1960,7 +2020,10 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
       setCompleted(data)
       if (data.length > 0) {
         const ids = data.map(a => a.id)
-        await loadRecentChecklists(ids)
+        await Promise.all([
+          loadRecentChecklists(ids),
+          loadRecentPhotos(data),
+        ])
       }
     }
   }
@@ -1978,11 +2041,13 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
           welcome_packet:   row.welcome_packet   ?? false,
           parking_pass:     row.parking_pass     ?? false,
           id_check:         row.id_check         ?? false,
+          profile_picture:  row.profile_picture   ?? false,
           immunization:     row.immunization     ?? false,
           licenses_certifications: row.licenses_certifications ?? false,
           licenses_url:            row.licenses_url ?? null,
           background_check_url: row.background_check_url ?? null,
           id_check_url:     row.id_check_url     ?? null,
+          profile_picture_url: row.profile_picture_url ?? null,
           confidentiality_url: row.confidentiality_url ?? null,
           immunization_url: row.immunization_url ?? null,
           tb_test_url:      row.tb_test_url      ?? null,
@@ -1994,6 +2059,50 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     }
   }
 
+  // Loads the saved avatar for each completed application so the Recently
+  // Added cards show the real profile picture (and can open the profile from
+  // it). Missing avatars simply leave the card showing the name's initial.
+  async function loadRecentPhotos(apps) {
+    const linked = apps.filter(a => a.volunteer_id)
+    if (!linked.length) return
+    const { data: profileRows, error } = await supabase
+      .from('profiles')
+      .select('id, avatar_url')
+      .in('id', linked.map(a => a.volunteer_id))
+    if (error || !profileRows) return
+    const avatarById = new Map(profileRows.map(p => [p.id, p.avatar_url]))
+
+    // Sign every avatar that isn't already cached (and still fresh) in one
+    // request instead of one per applicant.
+    const now = Date.now()
+    const paths = [...new Set(linked.map(a => avatarById.get(a.volunteer_id)).filter(Boolean))]
+    const stale = paths.filter(path => {
+      const hit = avatarUrlCache.get(path)
+      return !hit || now - hit.signedAt > AVATAR_URL_TTL_MS
+    })
+    if (stale.length) {
+      const { data: signed } = await supabase.storage.from(AVATAR_BUCKET).createSignedUrls(stale, 3600)
+      ;(signed || []).forEach(row => {
+        if (row?.path && row.signedUrl) avatarUrlCache.set(row.path, { url: row.signedUrl, signedAt: now })
+      })
+    }
+
+    const entries = linked.map(a => {
+      const path = avatarById.get(a.volunteer_id)
+      if (!path) return null
+      const hit = avatarUrlCache.get(path)
+      return hit?.url ? [a.id, hit.url] : null
+    })
+    setRecentPhotoUrls(prev => ({ ...prev, ...Object.fromEntries(entries.filter(Boolean)) }))
+    setFailedPhotoIds(prev => {
+      const ids = entries.filter(Boolean).map(([id]) => id)
+      if (!ids.some(id => prev[id])) return prev
+      const next = { ...prev }
+      ids.forEach(id => delete next[id])
+      return next
+    })
+  }
+
   async function loadChecklist(applicantId) {
     const { data } = await supabase.from('onboarding_checklists').select('*').eq('applicant_id', applicantId).maybeSingle()
     setChecklist(data ? {
@@ -2003,11 +2112,13 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
       welcome_packet:   data.welcome_packet   ?? false,
       parking_pass:     data.parking_pass     ?? false,
       id_check:         data.id_check         ?? false,
+      profile_picture:  data.profile_picture   ?? false,
       immunization:     data.immunization     ?? false,
       licenses_certifications: data.licenses_certifications ?? false,
       licenses_url:            data.licenses_url ?? null,
       background_check_url: data.background_check_url ?? null,
       id_check_url:     data.id_check_url     ?? null,
+      profile_picture_url: data.profile_picture_url ?? null,
       confidentiality_url: data.confidentiality_url ?? null,
       immunization_url: data.immunization_url ?? null,
       tb_test_url:      data.tb_test_url      ?? null,
@@ -2278,6 +2389,16 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
       return
     }
 
+    // Carry the onboarding profile picture over to their real avatar. This is
+    // best-effort: a storage failure must not undo the completed waitlist move.
+    let avatarCopyError = null
+    try {
+      await copyOnboardingProfilePicture(supabase, applicant.id, applicant.volunteer_id)
+    } catch (e) {
+      avatarCopyError = e
+      console.warn('Could not copy onboarding profile picture:', e)
+    }
+
     await audit(
       waitlistErr ? 'moved_to_waitlist_stage_only' : 'moved_to_waitlist',
       'volunteer', applicant.volunteer_id, applicant.full_name,
@@ -2286,6 +2407,9 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
         : `preferred_roles: ${preferred_roles.join(', ') || 'none'}`
     )
     if (!waitlistErr) msg(`${applicant.full_name} moved to the waitlist`)
+    if (avatarCopyError) {
+      msg(`Waitlist move complete, but the onboarding profile picture could not be copied: ${await describeStorageError(avatarCopyError)}`, 'error')
+    }
 
     setSelected(null)
     await loadAll()
@@ -2321,6 +2445,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
         welcome_packet: false,
         parking_pass: false,
         id_check: false,
+        profile_picture: false,
         immunization: false,
         licenses_certifications: false,
         [key]: value,
@@ -2882,32 +3007,6 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     }
   }
 
-  async function handleRecentPhotoUpload(applicantId, file) {
-    if (!file) return
-    setRecentPhotoUploading(applicantId)
-    try {
-      const compressed = await compressImage(file)
-      const path = `${applicantId}/avatar.jpg`
-      const { error: upErr } = await supabase.storage
-        .from('avatars')
-        .upload(path, compressed, { contentType: 'image/jpeg', upsert: true })
-      if (upErr) { msg(upErr.message, 'error'); setRecentPhotoUploading(null); return }
-      // Also write avatar_url to the profile row (volunteer_id links application → profile)
-      const app = completed.find(a => a.id === applicantId)
-      if (app?.volunteer_id) {
-        await supabase.from('profiles').update({ avatar_url: path }).eq('id', app.volunteer_id)
-      }
-      const { data } = await supabase.storage.from('avatars').createSignedUrl(path, 3600)
-      if (data?.signedUrl) {
-        setRecentPhotoUrls(prev => ({ ...prev, [applicantId]: data.signedUrl }))
-      }
-      msg('Photo uploaded!')
-    } catch (e) {
-      msg('Upload failed: ' + e.message, 'error')
-    }
-    setRecentPhotoUploading(null)
-  }
-
   async function openResume(resumeUrl) {
     if (!resumeUrl) return
 
@@ -2929,51 +3028,6 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     const { data, error } = await supabase.storage.from(RESUME_BUCKET).createSignedUrl(resumeUrl, 60)
     if (error) { msg('Could not load resume', 'error'); return }
     window.open(data.signedUrl, '_blank')
-  }
-
-  // ─── Applicant photo helpers ──────────────────────────────────────────────
-
-  async function compressImage(file, maxDim = 480, quality = 0.75) {
-    return new Promise((resolve, reject) => {
-      const img = new Image()
-      const url = URL.createObjectURL(file)
-      img.onload = () => {
-        URL.revokeObjectURL(url)
-        let { width, height } = img
-        if (width > maxDim || height > maxDim) {
-          const scale = maxDim / Math.max(width, height)
-          width  = Math.round(width  * scale)
-          height = Math.round(height * scale)
-        }
-        const canvas = document.createElement('canvas')
-        canvas.width = width; canvas.height = height
-        const ctx = canvas.getContext('2d')
-        ctx.drawImage(img, 0, 0, width, height)
-        canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Canvas toBlob failed')), 'image/jpeg', quality)
-      }
-      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Image load failed')) }
-      img.src = url
-    })
-  }
-
-  async function handleApplicantPhotoUpload(file) {
-    if (!file || !selected) return
-    setUploadingApplicantPhoto(true)
-    try {
-      const compressed = await compressImage(file)
-      const path = `${selected.id}/avatar.jpg`
-      const { error: upErr } = await supabase.storage
-        .from('avatars')
-        .upload(path, compressed, { contentType: 'image/jpeg', upsert: true })
-      if (upErr) { msg(upErr.message, 'error'); setUploadingApplicantPhoto(false); return }
-      const { data } = await supabase.storage.from('avatars').createSignedUrl(path, 3600)
-      setApplicantPhotoUrl(data?.signedUrl || null)
-      setApplicantAvatarPath(path)
-      msg('Photo uploaded!')
-    } catch (e) {
-      msg('Upload failed: ' + e.message, 'error')
-    }
-    setUploadingApplicantPhoto(false)
   }
 
   // ─── Offload ──────────────────────────────────────────────────────────────
@@ -3340,9 +3394,23 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     // page was last rendered (e.g. the volunteer replaced a document).
     if (applicant.stage === 'onboarding') await loadChecklist(applicant.id)
 
-    // Reset photo state — photo will appear only once uploaded this session
+    // Reset photo state, then load the saved avatar for an applicant who
+    // already has a volunteer profile. No profile row means no picture.
     setApplicantPhotoUrl(null)
     setApplicantAvatarPath(null)
+    if (applicant.volunteer_id) {
+      const { data: photoProfile } = await supabase
+        .from('profiles')
+        .select('avatar_url')
+        .eq('id', applicant.volunteer_id)
+        .maybeSingle()
+      if (photoProfile?.avatar_url) {
+        const { data: signed } = await supabase.storage
+          .from(AVATAR_BUCKET)
+          .createSignedUrl(photoProfile.avatar_url, 3600)
+        setApplicantPhotoUrl(signed?.signedUrl || null)
+      }
+    }
   }
 
   // ─── Derived ──────────────────────────────────────────────────────────────
@@ -3517,6 +3585,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     onAttach,
     footer = null,
     emptyLabel = 'Stored document is empty — no files inside.',
+    singleFile = false,   // only one file allowed; hide "+ Attach File" once it exists
   }) {
     const ref = useRef(null)
 
@@ -3530,7 +3599,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginTop: '0.4rem' }}>
         <input ref={ref}
                type="file"
-               multiple
+               multiple={!singleFile}
                accept={accept}
                style={{ display: 'none' }}
                onChange={e => {
@@ -3586,9 +3655,11 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
         })}
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <button type="button" onClick={() => ref.current?.click()} disabled={busy} style={attachBtn(busy)}>
-            {uploading ? 'Uploading...' : '+ Attach File'}
-          </button>
+          {!(singleFile && files.length > 0) && (
+            <button type="button" onClick={() => ref.current?.click()} disabled={busy} style={attachBtn(busy)}>
+              {uploading ? 'Uploading...' : '+ Attach File'}
+            </button>
+          )}
           {footer}
         </div>
       </div>
@@ -3615,6 +3686,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
         onRemoveFile={name => handleRemoveFile(applicantId, item, name)}
         onClearStale={() => handleClearBrokenFile(applicantId, item)}
         onAttach={picked => handleFileUpload(applicantId, item, picked)}
+        singleFile={item.key === 'profile_picture'}
         footer={item.key === 'tb_test' && (
           <>
             <span style={{ fontSize: '0.67rem', color: 'var(--muted)', fontFamily: 'DM Sans, sans-serif' }}>Expiration Date:</span>
@@ -4235,38 +4307,21 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
               {/* ── Card header row ── */}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem', padding: '1rem 1.25rem' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
-                  {/* Profile photo upload */}
+                  {/* Profile photo — opens the volunteer's profile */}
                   {(() => {
-                    const photoUrl    = recentPhotoUrls[a.id] || null
-                    const isUploading = recentPhotoUploading === a.id
-                    const inputId     = `recent-photo-${a.id}`
+                    const photoUrl   = failedPhotoIds[a.id] ? null : (recentPhotoUrls[a.id] || null)
+                    const hasProfile = !!a.volunteer_id
                     return (
-                      <>
-                        <div
-                          onClick={() => { if (!isUploading) document.getElementById(inputId)?.click() }}
-                          title={photoUrl ? 'Click to replace photo' : 'Click to upload photo'}
-                          style={{ position: 'relative', width: 38, height: 38, borderRadius: '50%', background: C.primary + '22', border: `2px solid ${C.blue}55`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '1rem', color: C.blue, overflow: 'hidden', cursor: 'pointer', flexShrink: 0 }}
-                        >
-                          {isUploading
-                            ? <span style={{ fontSize: '0.6rem', color: 'var(--muted)' }}>…</span>
-                            : photoUrl
-                              ? <img src={photoUrl} alt={a.full_name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                              : <span>{a.full_name?.charAt(0)}</span>
-                          }
-                          {photoUrl && !isUploading && (
-                            <div style={{ position: 'absolute', bottom: 0, right: 0, width: 14, height: 14, borderRadius: '50%', background: C.blue, display: 'flex', alignItems: 'center', justifyContent: 'center', border: '2px solid var(--surface)' }}>
-                              <span style={{ fontSize: '0.45rem', color: '#fff' }}>✎</span>
-                            </div>
-                          )}
-                        </div>
-                        <input
-                          id={inputId}
-                          type="file"
-                          accept="image/*"
-                          style={{ display: 'none' }}
-                          onChange={e => { const f = e.target.files?.[0]; if (f) handleRecentPhotoUpload(a.id, f); e.target.value = '' }}
-                        />
-                      </>
+                      <div
+                        onClick={() => { if (hasProfile) onOpenVolunteer?.(a.volunteer_id) }}
+                        title={hasProfile ? 'View profile' : 'No profile yet'}
+                        style={{ position: 'relative', width: 38, height: 38, borderRadius: '50%', background: C.primary + '22', border: `2px solid ${C.blue}55`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '1rem', color: C.blue, overflow: 'hidden', cursor: hasProfile ? 'pointer' : 'default', flexShrink: 0 }}
+                      >
+                        {photoUrl
+                          ? <img src={photoUrl} alt={a.full_name} onError={() => setFailedPhotoIds(prev => ({ ...prev, [a.id]: true }))} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                          : <span>{a.full_name?.charAt(0)}</span>
+                        }
+                      </div>
                     )
                   })()}
                   <div>
@@ -4395,31 +4450,17 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
         {/* Header */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-            {/* Profile photo — click to upload or replace */}
+            {/* Profile photo — opens the volunteer's profile when one exists */}
             <div
-              onClick={() => { if (!uploadingApplicantPhoto) applicantPhotoInputRef.current?.click() }}
-              title={applicantPhotoUrl ? 'Click to replace photo' : 'Click to upload photo'}
-              style={{ position: 'relative', width: 48, height: 48, borderRadius: '50%', background: C.primary + '18', border: `2px solid ${C.blue}`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '1.2rem', color: C.blue, overflow: 'hidden', cursor: 'pointer', flexShrink: 0 }}
+              onClick={() => { if (applicant.volunteer_id) onOpenVolunteer?.(applicant.volunteer_id) }}
+              title={applicant.volunteer_id ? 'View profile' : 'No profile yet'}
+              style={{ position: 'relative', width: 48, height: 48, borderRadius: '50%', background: C.primary + '18', border: `2px solid ${C.blue}`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '1.2rem', color: C.blue, overflow: 'hidden', cursor: applicant.volunteer_id ? 'pointer' : 'default', flexShrink: 0 }}
             >
-              {uploadingApplicantPhoto
-                ? <span style={{ fontSize: '0.65rem', color: 'var(--muted)' }}>…</span>
-                : applicantPhotoUrl
-                  ? <img src={applicantPhotoUrl} alt={applicant.full_name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                  : <span>{applicant.full_name?.charAt(0)}</span>
+              {applicantPhotoUrl
+                ? <img src={applicantPhotoUrl} alt={applicant.full_name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                : <span>{applicant.full_name?.charAt(0)}</span>
               }
-              {applicantPhotoUrl && !uploadingApplicantPhoto && (
-                <div style={{ position: 'absolute', bottom: 0, right: 0, width: 16, height: 16, borderRadius: '50%', background: C.blue, display: 'flex', alignItems: 'center', justifyContent: 'center', border: '2px solid var(--surface)', cursor: 'pointer' }}>
-                  <span style={{ fontSize: '0.5rem', color: '#fff' }}>✎</span>
-                </div>
-              )}
             </div>
-            <input
-              ref={applicantPhotoInputRef}
-              type="file"
-              accept="image/*"
-              style={{ display: 'none' }}
-              onChange={e => { const f = e.target.files?.[0]; if (f) handleApplicantPhotoUpload(f); e.target.value = '' }}
-            />
             <div>
               <h3 style={{ fontWeight: 600, fontSize: '1.1rem' }}>{applicant.full_name}</h3>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.2rem' }}>
