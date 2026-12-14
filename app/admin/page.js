@@ -2966,6 +2966,9 @@ export default function AdminPage() {
             MAX_FILE_SIZE={MAX_FILE_SIZE}
             schedule={schedule}
             onUnreadCountChange={setUnreadCount}
+            // No bottom nav on the admin page, but keep the mobile recipients
+            // sheet clear of the iOS home indicator, like the volunteer view.
+            sheetBottomOffset="env(safe-area-inset-bottom, 0px)"
           />
         )}
 
