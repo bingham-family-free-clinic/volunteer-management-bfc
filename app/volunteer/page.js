@@ -1249,6 +1249,10 @@ function VolunteerPageInner() {
   const isIntern   = profile?.affiliation === 'intern'
   const isProvider = profile?.affiliation === 'provider'
 
+  // Volunteers still in onboarding only see the clock-in button and their
+  // onboarding info/documents — the regular home shortcuts are hidden.
+  const isOnboardingStage = onboardingApp?.stage === 'onboarding'
+
   const onboardingAffiliation = onboardingApp?.onboard_affiliation || null
   const onboardingRole        = onboardingApp?.onboard_default_role || null
   const onboardingPrefsSaved  = hasSavedOnboardingPrefs(onboardingAffiliation, onboardingRole)
@@ -2948,7 +2952,7 @@ function VolunteerPageInner() {
         {/* Survey banner — stays pinned at the top for the entire survey
             window, even after submitting, since submissions are anonymous
             and we have no way (and no need) to know who has completed it. */}
-        {surveyOpen && (
+        {surveyOpen && !isOnboardingStage && (
           <div
             onClick={() => setTab('feedback')}
             style={{
@@ -3070,6 +3074,7 @@ function VolunteerPageInner() {
               </div>
 
               {/* Quick actions */}
+              {!isOnboardingStage && (
               <div>
                 <p style={{ fontWeight: 700, fontSize: '0.95rem', color: 'var(--text)', marginBottom: '0.6rem' }}>Quick Actions</p>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
@@ -3099,8 +3104,10 @@ function VolunteerPageInner() {
                   })}
                 </div>
               </div>
+              )}
 
               {/* Direct Messages — opens Messages filtered to "Directly to me" */}
+              {!isOnboardingStage && (
               <div
                 onClick={() => openDirectMessages()}
                 style={{ ...S.card, padding: '1.1rem', cursor: 'pointer', background: 'var(--surface)' }}
@@ -3154,6 +3161,7 @@ function VolunteerPageInner() {
                   View All Messages
                 </p>
               </div>
+              )}
 
             {/* ── Affiliation — volunteer-facing Step 1 from the pipeline ── */}
             {onboardingApp?.stage === 'onboarding' && (
@@ -3262,6 +3270,7 @@ function VolunteerPageInner() {
             )}
 
               {/* Weekly Training — shows how many required trainings are done */}
+              {!isOnboardingStage && (
               <div
                 onClick={() => trainingAvailable ? setTab('training') : showToast('No weekly training is posted this week.', 'success')}
                 style={{ ...S.card, padding: '1rem 1.1rem', cursor: 'pointer', background: 'var(--surface)', display: 'flex', alignItems: 'center', gap: '0.9rem', position: 'relative' }}
@@ -3289,6 +3298,7 @@ function VolunteerPageInner() {
                 </div>
                 {chevron}
               </div>
+              )}
             </div>
           )
         })()}
