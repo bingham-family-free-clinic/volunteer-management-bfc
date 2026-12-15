@@ -131,9 +131,13 @@ export default function Live({ schedule, callouts, activeShifts, volunteers, onO
                   onMouseEnter={e => e.currentTarget.style.borderColor = 'var(--accent)'}
                   onMouseLeave={e => e.currentTarget.style.borderColor = 'rgba(239,68,68,0.2)'}
                 >
-                  <span style={{ fontWeight: 500, fontSize: '0.9rem' }}>{v.full_name}</span>
-                  {v.notes && <span style={{ fontSize: '0.78rem', color: '#60a5fa', fontStyle: 'italic' }}>({v.notes})</span>}
-                  <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>{v.role}</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    <span style={{ fontWeight: 500, fontSize: '0.9rem' }}>{v.full_name}</span>
+                    {v.notes && <span style={{ fontSize: '0.78rem', color: '#60a5fa', fontStyle: 'italic' }}>({v.notes})</span>}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                    <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>{v.role}</span>
+                  </div>
                 </div>
               ))}
             </div>
@@ -148,26 +152,32 @@ export default function Live({ schedule, callouts, activeShifts, volunteers, onO
           <p style={{ color: 'var(--muted)', fontSize: '0.9rem' }}>No one is currently clocked in.</p>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-            {activeShifts.map(s => (
-              <div
-                key={s.id}
-                onClick={() => { const id = s.volunteer_id ?? s.profiles?.id; const full = volunteers.find(v => v.id === id); if (full) onOpenVolunteer(full) }}
-                style={{
-                  display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-                  padding: '0.75rem 1rem',
-                  background: 'rgba(2,65,107,0.05)', borderRadius: '8px',
-                  border: '1px solid var(--accent)', cursor: 'pointer',
-                }}
-                onMouseEnter={e => e.currentTarget.style.opacity = '0.85'}
-                onMouseLeave={e => e.currentTarget.style.opacity = '1'}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                  <div style={{ width: '8px', height: '8px', borderRadius: '50%', background: 'var(--accent)', boxShadow: '0 0 6px var(--accent)' }} />
-                  <span style={{ fontWeight: 500 }}>{s.profiles?.full_name}</span>
+            {activeShifts.map(s => {
+              const id = s.volunteer_id ?? s.profiles?.id
+              const full = volunteers.find(v => v.id === id)
+              return (
+                <div
+                  key={s.id}
+                  onClick={() => { if (full) onOpenVolunteer(full) }}
+                  style={{
+                    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                    padding: '0.75rem 1rem',
+                    background: 'rgba(2,65,107,0.05)', borderRadius: '8px',
+                    border: '1px solid var(--accent)', cursor: 'pointer',
+                  }}
+                  onMouseEnter={e => e.currentTarget.style.opacity = '0.85'}
+                  onMouseLeave={e => e.currentTarget.style.opacity = '1'}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                    <div style={{ width: '8px', height: '8px', borderRadius: '50%', background: 'var(--accent)', boxShadow: '0 0 6px var(--accent)' }} />
+                    <span style={{ fontWeight: 500 }}>{s.profiles?.full_name}</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                    <span style={{ color: 'var(--muted)', fontSize: '0.85rem' }}>{full?.role || s.role || ''}{(full?.role || s.role) ? ' · ' : ''}Since {formatMountain(s.clock_in)}</span>
+                  </div>
                 </div>
-                <span style={{ color: 'var(--muted)', fontSize: '0.85rem' }}>Since {formatMountain(s.clock_in)}</span>
-              </div>
-            ))}
+              )
+            })}
           </div>
         )}
       </div>

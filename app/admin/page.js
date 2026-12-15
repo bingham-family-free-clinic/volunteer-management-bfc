@@ -5,6 +5,7 @@ import { supabase } from '../../lib/supabase'
 import { SHIFTS, ROLES, getRoleCapacity, SCHOOLS, MAJORS, ACTION_LABELS, ACTION_COLORS, AFFILIATION_LABELS, MAX_FILE_SIZE } from '../../lib/constants'
 import { getMountainNow, getMountainLabel, asUTC, formatMountain, formatDateMountain, formatDateTime, toMountainInputValue, fromMountainInputValue } from '../../lib/timeUtils'
 import { getInboxMessages, parseGroupMemberIds, countUnreadThreads } from '../../lib/messageUtils'
+import { squareImage } from '../../lib/imageUtils'
 import { createUnreadBadgeLoader } from '../../lib/messageSync'
 import DataDashboard from '../../components/DataDashboard'
 import ClinicOpenings from '../../components/ClinicOpenings'
@@ -21,7 +22,50 @@ import Newsletter from '../../components/Newsletter'
 
 export const dynamic = 'force-dynamic'
 
+// Signed avatar URLs keyed by storage path. Reusing the same URL across loads
+// lets the browser serve the image from its cache and avoids re-signing every
+// time the volunteer list refreshes. Entries are refreshed after the TTL so a
+// replaced avatar (same path, new contents) still appears reasonably soon.
+const AVATAR_URL_TTL_MS = 10 * 60 * 1000
+const avatarUrlCache = new Map() // path -> { url, signedAt }
+
 const DAYS = ['monday','tuesday','wednesday','thursday','friday']
+
+// Circular profile picture used in the schedule and shifts views. Falls back to
+// the volunteer's initial when they have no avatar (or it fails to load).
+function VolunteerAvatar({ name, photoUrl, onClick, size = 36 }) {
+  const [failed, setFailed] = useState(false)
+  const showImage = photoUrl && !failed
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={onClick ? `View ${name || 'volunteer'} profile` : undefined}
+      style={{
+        width: size,
+        height: size,
+        borderRadius: '50%',
+        background: 'var(--surface)',
+        border: '1px solid var(--border)',
+        padding: 0,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        fontWeight: 600,
+        fontSize: size * 0.38,
+        fontFamily: 'DM Sans, sans-serif',
+        color: 'var(--accent)',
+        overflow: 'hidden',
+        flexShrink: 0,
+        cursor: onClick ? 'pointer' : 'default',
+      }}
+    >
+      {showImage
+        ? <img src={photoUrl} alt={name || 'Volunteer'} onError={() => setFailed(true)} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+        : (name?.charAt(0) || '?')}
+    </button>
+  )
+}
 
 // ── Pagination page sizes ────────────────────────────────────────────────────
 const SHIFTS_PAGE    = 25
@@ -638,6 +682,10 @@ export default function AdminPage() {
   const [unreadCount, setUnreadCount]   = useState(0)
 
   const loadedTabs = useRef(new Set(['dashboard']))
+  // Once the Pipeline has been visited, keep it mounted (hidden when another
+  // tab is active) so its internal state — sub-tab, stage filter, expanded
+  // applicant — survives opening a volunteer profile and coming back.
+  const pipelineMounted = useRef(false)
 
   // ── Schedule tab state ──────────────────────────────────────────────────────
   const [showReadCallouts, setShowReadCallouts]     = useState(false)
@@ -657,6 +705,9 @@ export default function AdminPage() {
 
   // ── Volunteer tab state ─────────────────────────────────────────────────────
   const [selectedVolunteer, setSelectedVolunteer]       = useState(null)
+  // Remembers which tab a volunteer profile was opened from, so the detail
+  // view's Back button can return there instead of always the Volunteers list.
+  const volunteerReturnTab = useRef('volunteers')
   const [editing, setEditing]                           = useState(false)
   const [showInactive, setShowInactive]                 = useState(false)
   const [statusForm, setStatusForm]                     = useState({ status: 'active', status_reason: '' })
@@ -861,7 +912,13 @@ export default function AdminPage() {
   const [profilePhotoUrl, setProfilePhotoUrl]         = useState(null)
   const [profilePhotoLoading, setProfilePhotoLoading] = useState(false)
   const [uploadingPhoto, setUploadingPhoto]           = useState(false)
+  const [profilePhotoHover, setProfilePhotoHover]     = useState(false)
   const photoInputRef = useRef(null)
+
+  // Avatars for the Volunteers list: { [profileId]: signedUrl }, plus the ids
+  // whose image failed to load so their card falls back to the name initial.
+  const [volunteerPhotoUrls, setVolunteerPhotoUrls]   = useState({})
+  const [failedPhotoIds, setFailedPhotoIds]           = useState({})
 
   // ── Stable style objects ────────────────────────────────────────────────────
   const card        = { background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: '12px', padding: '1.5rem' }
@@ -957,7 +1014,33 @@ export default function AdminPage() {
       .from('profiles')
       .select(PROFILE_LIST_COLS)
       .order('full_name')
-    setVolunteers(data || [])
+    const list = data || []
+    setVolunteers(list)
+    loadVolunteerPhotoUrls(list)
+  }
+
+  // Sign avatar URLs for the Volunteers list in one batched request, reusing
+  // any still-fresh URL from the cache. Rows without an avatar are skipped so
+  // those cards keep showing the name initial.
+  async function loadVolunteerPhotoUrls(list) {
+    const now = Date.now()
+    const paths = [...new Set((list || []).map(v => v.avatar_url).filter(Boolean))]
+    const stale = paths.filter(path => {
+      const hit = avatarUrlCache.get(path)
+      return !hit || now - hit.signedAt > AVATAR_URL_TTL_MS
+    })
+    if (stale.length) {
+      const { data: signed } = await supabase.storage.from('avatars').createSignedUrls(stale, 3600)
+      ;(signed || []).forEach(row => {
+        if (row?.path && row.signedUrl) avatarUrlCache.set(row.path, { url: row.signedUrl, signedAt: now })
+      })
+    }
+    const map = {}
+    ;(list || []).forEach(v => {
+      const hit = v.avatar_url ? avatarUrlCache.get(v.avatar_url) : null
+      if (hit?.url) map[v.id] = hit.url
+    })
+    setVolunteerPhotoUrls(prev => ({ ...prev, ...map }))
   }
 
   // Guest organizations + recent guest submissions. Tables may not exist yet
@@ -1301,35 +1384,19 @@ export default function AdminPage() {
 
   // ── Profile photo helpers ───────────────────────────────────────────────────
 
-  // Compress image to ≤200 KB JPEG before upload to minimise storage/egress
-  async function compressImage(file, maxDim = 480, quality = 0.75) {
-    return new Promise((resolve, reject) => {
-      const img = new Image()
-      const url = URL.createObjectURL(file)
-      img.onload = () => {
-        URL.revokeObjectURL(url)
-        let { width, height } = img
-        if (width > maxDim || height > maxDim) {
-          const scale = maxDim / Math.max(width, height)
-          width  = Math.round(width  * scale)
-          height = Math.round(height * scale)
-        }
-        const canvas = document.createElement('canvas')
-        canvas.width = width; canvas.height = height
-        const ctx = canvas.getContext('2d')
-        ctx.drawImage(img, 0, 0, width, height)
-        canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Canvas toBlob failed')), 'image/jpeg', quality)
-      }
-      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Image load failed')) }
-      img.src = url
-    })
-  }
-
-  // Fetch a short-lived signed URL for a volunteer's avatar (called lazily on profile open)
+  // Fetch a short-lived signed URL for a volunteer's avatar (called lazily on
+  // profile open). Reuses the cached URL from the Volunteers list when fresh so
+  // the browser can serve the image from its cache.
   async function loadProfilePhoto(avatarPath) {
     if (!avatarPath) { setProfilePhotoUrl(null); return }
+    const hit = avatarUrlCache.get(avatarPath)
+    if (hit && Date.now() - hit.signedAt <= AVATAR_URL_TTL_MS) {
+      setProfilePhotoUrl(hit.url)
+      return
+    }
     setProfilePhotoLoading(true)
     const { data } = await supabase.storage.from('avatars').createSignedUrl(avatarPath, 3600)
+    if (data?.signedUrl) avatarUrlCache.set(avatarPath, { url: data.signedUrl, signedAt: Date.now() })
     setProfilePhotoUrl(data?.signedUrl || null)
     setProfilePhotoLoading(false)
   }
@@ -1338,9 +1405,8 @@ export default function AdminPage() {
     if (!file || !selectedVolunteer) return
     setUploadingPhoto(true)
     try {
-      const compressed = await compressImage(file)
-      const ext  = 'jpg'
-      const path = `${selectedVolunteer.id}/avatar.${ext}`
+      const compressed = await squareImage(file)
+      const path = `${selectedVolunteer.id}/avatar.jpg`
       const { error: uploadErr } = await supabase.storage
         .from('avatars')
         .upload(path, compressed, { contentType: 'image/jpeg', upsert: true })
@@ -1352,7 +1418,17 @@ export default function AdminPage() {
 
       // Refresh signed URL
       const { data } = await supabase.storage.from('avatars').createSignedUrl(path, 3600)
-      setProfilePhotoUrl(data?.signedUrl || null)
+      const freshUrl = data?.signedUrl || null
+      setProfilePhotoUrl(freshUrl)
+      if (freshUrl) avatarUrlCache.set(path, { url: freshUrl, signedAt: Date.now() })
+      // Keep the Volunteers list in sync and clear any prior load failure.
+      setVolunteerPhotoUrls(prev => ({ ...prev, [selectedVolunteer.id]: freshUrl }))
+      setFailedPhotoIds(prev => {
+        if (!prev[selectedVolunteer.id]) return prev
+        const next = { ...prev }
+        delete next[selectedVolunteer.id]
+        return next
+      })
 
       // Patch local state
       const fresh = { ...selectedVolunteer, avatar_url: path }
@@ -1379,18 +1455,19 @@ export default function AdminPage() {
 
   // ── Tab switcher ────────────────────────────────────────────────────────────
   function switchTab(key) {
+    if (key === 'pipeline') pipelineMounted.current = true
     setTab(key)
     setSelectedVolunteer(null)
     setAddingRole(null)
     setEditingEntryId(null)
     if (!loadedTabs.current.has(key)) {
       loadedTabs.current.add(key)
-      if (key === 'shifts') { loadShiftsFirstPage(); loadGuestOrgs(); loadGuestHoursTotals() }
-      if (key === 'hours')  loadPendingHours()
-      if (key === 'audit')  loadAuditFirstPage()
-      if (key === 'volunteers') { loadGuestOrgs(); loadGuestHoursTotals() }
-      if (key === 'messages') fetchMessages(user?.id)
-    }
+    if (key === 'shifts') { loadShiftsFirstPage(); loadGuestOrgs(); loadGuestHoursTotals() }
+    if (key === 'hours')  loadPendingHours()
+    if (key === 'audit')  loadAuditFirstPage()
+    if (key === 'volunteers') { loadGuestOrgs(); loadGuestHoursTotals() }
+    if (key === 'messages') fetchMessages(user?.id)
+  }
   }
 
   // ── Init ────────────────────────────────────────────────────────────────────
@@ -1576,7 +1653,16 @@ export default function AdminPage() {
   const { list: expectedVolunteers } = computeExpectedNotClockedIn({ schedule: visibleSchedule, callouts: visibleCallouts, activeShifts: visibleActiveShifts, volunteers: visibleVolunteers })
   const visiblePendingHours = labVolunteerIds ? pendingHours.filter(h => labVolunteerIds.has(h.volunteer_id)) : pendingHours
 
+  // Resolve the full profile row for a volunteer id so avatars opened from the
+  // schedule/shift views land on the same detail panel as the Volunteers list.
+  function openVolunteerById(id) {
+    if (!id) return
+    const v = volunteers.find(x => x.id === id)
+    if (v) openVolunteer(v)
+  }
+
   function openVolunteer(v) {
+    volunteerReturnTab.current = tab
     setTab('volunteers')
     setSelectedVolunteer(v)
     setEditForm({
@@ -2255,10 +2341,16 @@ export default function AdminPage() {
     }
     // -------------------------------
 
+    const isMission  = editForm.affiliation === 'missionary'
     const isProvider = editForm.affiliation === 'provider'
     const isIntern   = editForm.affiliation === 'intern'
-    const isMission  = editForm.affiliation === 'missionary'
     const isStudent  = editForm.affiliation === 'student'
+
+    if (isMission && !(editForm.sma_name?.trim() && editForm.sma_contact?.trim())) {
+      showMessage('SMA name and contact are required for missionary volunteers.', 'error')
+      setSaving(false)
+      return
+    }
 
     const updates = {
       full_name: editForm.full_name,
@@ -2283,7 +2375,7 @@ export default function AdminPage() {
       bls_exp: isProvider ? (editForm.bls_exp || null) : null,
       dea_exp: isProvider ? (editForm.dea_exp || null) : null,
       ftca_exp: isProvider ? (editForm.ftca_exp || null) : null,
-      tb_exp: isProvider ? (editForm.tb_exp || null) : null,
+      tb_exp: editForm.tb_exp || null,
 
       default_role: editForm.default_role || null,
       end_date: editForm.end_date || null,
@@ -2345,6 +2437,12 @@ export default function AdminPage() {
     const isIntern   = finalAffiliation === 'intern'
     const isMission  = finalAffiliation === 'missionary'
     const isStudent  = finalAffiliation === 'student'
+
+    if (isMission && !(newSmaName?.trim() && newSmaContact?.trim())) {
+      showMessage('SMA name and contact are required for missionary volunteers.', 'error')
+      setCreating(false)
+      return
+    }
 
     const { data, error } = await supabase.auth.signUp({ email: newEmail, password: newPassword })
     if (error) { showMessage(error.message, 'error'); setCreating(false); return }
@@ -2572,14 +2670,23 @@ export default function AdminPage() {
                             const coverShift = approvedCallout && dateCoverShifts.find(s => s.volunteer_id === approvedCallout.covered_by)
                             const coverName = coverShift ? coverShift.profiles?.full_name : null
                             return (
-                              <div key={entry.id} style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.3rem 0.6rem 0.3rem 0.75rem', borderRadius: '100px', fontSize: '0.85rem', background: approvedCallout ? 'rgba(96,165,250,0.08)' : 'rgba(2,65,107,0.08)', border: `1px solid ${editingEntryId === entry.id ? 'var(--accent)' : approvedCallout ? 'rgba(96,165,250,0.4)' : 'rgba(2,65,107,0.35)'}`, boxShadow: editingEntryId === entry.id ? '0 0 0 2px rgba(2,65,107,0.25)' : 'none', color: approvedCallout ? 'var(--warn)' : 'var(--text)' }}>
-                                  {approvedCallout && <span style={{ fontSize: '0.7rem' }}>Substitution request</span>}
-                                  <span role="button" tabIndex={0} title="Click to edit" onClick={() => startEditEntry(entry)} onKeyDown={e => { if (e.key === 'Enter') startEditEntry(entry) }} style={{ textDecoration: approvedCallout ? 'line-through' : 'none', opacity: approvedCallout ? 0.6 : 1, cursor: 'pointer' }}>{entry.profiles?.full_name}</span>
-                                  {entry.notes && <span style={{ fontSize: '0.65rem', color: 'var(--muted)', fontStyle: 'italic' }}>({entry.notes})</span>}
-                                  {(entry.start_date || entry.end_date) && <span style={{ fontSize: '0.65rem', color: 'var(--muted)', fontStyle: 'italic' }}>({entry.start_date ?? '...'} → {entry.end_date ?? '...'})</span>}
-                                  {entry.week_pattern && entry.week_pattern !== 'every' && <span style={{ ...biweeklyBadge, fontSize: '0.65rem', borderRadius: '4px', padding: '0.1rem 0.35rem' }}>{entry.week_pattern === 'odd' ? '1st&3rd' : '2nd&4th'}</span>}
-                                  <button onClick={() => handleRemoveEntry(entry.id)} style={{ background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: '0.75rem', padding: '0 2px' }}>✕</button>
+                              <div key={entry.id} style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', maxWidth: '100%', minWidth: 0 }}>
+                                <div
+                                  role="button"
+                                  tabIndex={0}
+                                  title="Click to edit"
+                                  onClick={() => startEditEntry(entry)}
+                                  onKeyDown={e => { if (e.key === 'Enter' && e.target === e.currentTarget) startEditEntry(entry) }}
+                                  style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.3rem 0.6rem 0.3rem 0.75rem', borderRadius: '100px', fontSize: '0.85rem', background: approvedCallout ? 'rgba(96,165,250,0.08)' : 'rgba(2,65,107,0.08)', border: `1px solid ${editingEntryId === entry.id ? 'var(--accent)' : approvedCallout ? 'rgba(96,165,250,0.4)' : 'rgba(2,65,107,0.35)'}`, boxShadow: editingEntryId === entry.id ? '0 0 0 2px rgba(2,65,107,0.25)' : 'none', color: approvedCallout ? 'var(--warn)' : 'var(--text)', cursor: 'pointer', maxWidth: '100%', minWidth: 0, boxSizing: 'border-box' }}
+                                >
+                                  {approvedCallout && <span style={{ fontSize: '0.7rem', flexShrink: 0 }}>Substitution request</span>}
+                                  <span style={{ textDecoration: approvedCallout ? 'line-through' : 'none', opacity: approvedCallout ? 0.6 : 1, flexShrink: 0 }}>{entry.profiles?.full_name}</span>
+                                  {(entry.start_date || entry.end_date) && <span style={{ fontSize: '0.65rem', color: 'var(--muted)', fontStyle: 'italic', flexShrink: 0 }}>({entry.start_date ?? '...'} → {entry.end_date ?? '...'})</span>}
+                                  {entry.notes && <span style={{ fontSize: '0.65rem', color: 'var(--muted)', fontStyle: 'italic', flex: '1 1 auto', minWidth: 0, overflowWrap: 'anywhere' }}>({entry.notes})</span>}
+                                  <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginLeft: 'auto', flexShrink: 0 }}>
+                                    {entry.week_pattern && entry.week_pattern !== 'every' && <span style={{ ...biweeklyBadge, fontSize: '0.65rem', borderRadius: '4px', padding: '0.1rem 0.35rem' }}>{entry.week_pattern === 'odd' ? '1st&3rd' : '2nd&4th'}</span>}
+                                    <button onClick={e => { e.stopPropagation(); handleRemoveEntry(entry.id) }} onKeyDown={e => { if (e.key === 'Enter') e.stopPropagation() }} aria-label="Remove volunteer from shift" style={{ background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: '0.75rem', padding: '0 2px' }}>✕</button>
+                                  </span>
                                 </div>
                                 {coverName && <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', padding: '0.25rem 0.6rem 0.25rem 0.75rem', borderRadius: '100px', fontSize: '0.82rem', background: 'rgba(96,165,250,0.1)', border: '1px solid rgba(96,165,250,0.35)', color: '#60a5fa', marginLeft: '0.5rem' }}><span style={{ fontSize: '0.7rem' }}>cover</span><span>{coverName}</span></div>}
                               </div>
@@ -2642,11 +2749,15 @@ export default function AdminPage() {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                   {volunteersTabList.map(v => {
                     const isInactive = (v.status ?? 'active') === 'inactive'
+                    const photoUrl   = failedPhotoIds[v.id] ? null : (volunteerPhotoUrls[v.id] || null)
                     return (
                       <div key={v.id} onClick={() => openVolunteer(v)} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border)', background: isInactive ? 'rgba(156,163,175,0.06)' : 'var(--bg)', cursor: 'pointer', opacity: isInactive ? 0.7 : 1 }} onMouseEnter={e => e.currentTarget.style.borderColor = 'var(--accent)'} onMouseLeave={e => e.currentTarget.style.borderColor = 'var(--border)'}>
                         <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
-                          <div style={{ width: 36, height: 36, borderRadius: '50%', background: 'var(--surface)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 600, color: isInactive ? 'var(--muted)' : 'var(--accent)' }}>
-                            {v.full_name?.charAt(0)}
+                          <div style={{ width: 36, height: 36, borderRadius: '50%', background: 'var(--surface)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 600, color: isInactive ? 'var(--muted)' : 'var(--accent)', overflow: 'hidden', flexShrink: 0 }}>
+                            {photoUrl
+                              ? <img src={photoUrl} alt={v.full_name} onError={() => setFailedPhotoIds(prev => ({ ...prev, [v.id]: true }))} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                              : v.full_name?.charAt(0)
+                            }
                           </div>
                           <div><p style={{ fontWeight: 500 }}>{v.full_name}</p><p style={{ fontSize: '0.8rem', color: 'var(--muted)' }}>{v.email}</p></div>
                         </div>
@@ -2742,28 +2853,48 @@ export default function AdminPage() {
         {/* ── VOLUNTEER DETAIL ───────────────────────────────────────────────── */}
         {tab === 'volunteers' && selectedVolunteer && (
           <div style={card}>
-            <button onClick={() => setSelectedVolunteer(null)} style={{ background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: '0.875rem', marginBottom: '1.25rem', padding: 0, fontFamily: 'DM Sans, sans-serif' }}>← Back</button>
+            <button onClick={() => switchTab(volunteerReturnTab.current)} style={{ background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: '0.875rem', marginBottom: '1.25rem', padding: 0, fontFamily: 'DM Sans, sans-serif' }}>← Back</button>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                {/* Profile photo: click to view full size or to upload */}
+                {/* Profile photo: clicking always opens the file picker */}
                 <div
-                  onClick={() => { if (profilePhotoUrl) { setLightboxUrl(profilePhotoUrl) } else { photoInputRef.current?.click() } }}
-                  title={profilePhotoUrl ? 'Click to view full size' : 'Click to upload photo'}
-                  style={{ position: 'relative', width: '52px', height: '52px', borderRadius: '50%', background: 'var(--bg)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '1.3rem', color: 'var(--accent)', border: '2px solid var(--accent)', overflow: 'hidden', cursor: 'pointer', flexShrink: 0 }}>
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => { if (!uploadingPhoto) photoInputRef.current?.click() }}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      if (!uploadingPhoto) photoInputRef.current?.click()
+                    }
+                  }}
+                  onMouseEnter={() => setProfilePhotoHover(true)}
+                  onMouseLeave={() => setProfilePhotoHover(false)}
+                  title="Change profile picture"
+                  style={{ position: 'relative', width: '73px', height: '73px', borderRadius: '50%', background: 'var(--bg)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '1.8rem', color: 'var(--accent)', border: '2px solid var(--accent)', overflow: 'hidden', cursor: uploadingPhoto ? 'default' : 'pointer', flexShrink: 0 }}>
                   {profilePhotoLoading || uploadingPhoto ? (
                     <span style={{ fontSize: '0.7rem', color: 'var(--muted)' }}>…</span>
                   ) : profilePhotoUrl ? (
-                    <img src={profilePhotoUrl} alt={selectedVolunteer.full_name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                    <img src={profilePhotoUrl} alt={selectedVolunteer.full_name} onError={() => setProfilePhotoUrl(null)} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                   ) : (
                     <span>{selectedVolunteer.full_name?.charAt(0)}</span>
                   )}
-                  {/* Replace-photo button shown when a photo already exists */}
-                  {profilePhotoUrl && !uploadingPhoto && (
-                    <div onClick={e => { e.stopPropagation(); photoInputRef.current?.click() }} title="Replace photo"
-                      style={{ position: 'absolute', bottom: 0, right: 0, width: '18px', height: '18px', borderRadius: '50%', background: 'var(--accent)', display: 'flex', alignItems: 'center', justifyContent: 'center', border: '2px solid var(--bg)', cursor: 'pointer' }}>
-                      <span style={{ fontSize: '0.55rem', color: '#fff' }}>✎</span>
-                    </div>
-                  )}
+                  <div style={{
+                    position: 'absolute', inset: 0,
+                    background: 'rgba(55, 65, 81, 0.6)',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    opacity: uploadingPhoto || profilePhotoHover ? 1 : 0,
+                    transition: 'opacity 0.15s ease',
+                    pointerEvents: 'none',
+                  }}>
+                    {uploadingPhoto ? (
+                      <span style={{ color: '#e5e7eb', fontSize: '0.7rem', fontWeight: 600 }}>Uploading…</span>
+                    ) : (
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#e5e7eb" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M12 20h9" />
+                        <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                      </svg>
+                    )}
+                  </div>
                 </div>
                 <input ref={photoInputRef} type="file" accept="image/*" style={{ display: 'none' }}
                   onChange={e => { const f = e.target.files?.[0]; if (f) handleProfilePhotoUpload(f); e.target.value = '' }} />
@@ -2792,7 +2923,8 @@ export default function AdminPage() {
                     { label: 'First Shift', value: loadingFirstShift ? 'Loading…' : (firstShiftDate ? new Date(firstShiftDate).toLocaleDateString('en-US', { timeZone: 'America/Denver', year: 'numeric', month: 'short', day: 'numeric' }) : null) },
                     ...(selectedVolunteer.affiliation === 'missionary' ? [{ label: 'SMA Name', value: selectedVolunteer.sma_name }, { label: 'SMA Contact', value: selectedVolunteer.sma_contact }] : []),
                     ...(selectedVolunteer.affiliation === 'intern' ? [{ label: 'Advisor Name', value: selectedVolunteer.advisor_name }, { label: 'Advisor Contact', value: selectedVolunteer.advisor_contact }, { label: 'School', value: selectedVolunteer.intern_school }, { label: 'Dept / Company', value: selectedVolunteer.intern_department }] : []),
-                    ...(selectedVolunteer.affiliation === 'student' ? [{ label: 'School', value: selectedVolunteer.school }, { label: 'Major', value: selectedVolunteer.major }] : [])
+                    ...(selectedVolunteer.affiliation === 'student' ? [{ label: 'School', value: selectedVolunteer.school }, { label: 'Major', value: selectedVolunteer.major }] : []),
+                    ...(selectedVolunteer.affiliation !== 'provider' ? [{ label: 'TB Expiration', value: selectedVolunteer.tb_exp }] : [])
                   ].map(({ label, value }) => (
                     <div key={label} style={{ padding: '0.75rem 1rem', background: 'var(--bg)', borderRadius: '8px', border: '1px solid var(--border)' }}>
                       <p style={{ fontSize: '0.75rem', color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '0.3rem' }}>{label}</p>
@@ -2898,6 +3030,12 @@ export default function AdminPage() {
                     </div>
                   )}
                   <div><label style={labelStyle}>Default Position</label><select value={editForm.default_role} onChange={e => setEditForm({...editForm, default_role: e.target.value})} style={inputStyle}><option value="">— None —</option>{ROLES.map(r => <option key={r} value={r}>{r}</option>)}</select></div>
+                  {editForm.affiliation !== 'provider' && (
+                    <div>
+                      <label style={labelStyle}>TB Expiration</label>
+                      <input value={editForm.tb_exp || ''} onChange={e => setEditForm({ ...editForm, tb_exp: e.target.value })} placeholder="Expiration Date" style={inputStyle} />
+                    </div>
+                  )}
                   <div>
                     <label style={labelStyle}>End Date <span style={{ textTransform: 'none', color: 'var(--muted)', fontSize: '0.72rem' }}>(auto-deactivates on this date)</span></label>
                     <input type="date" value={editForm.end_date || ''} onChange={e => setEditForm({ ...editForm, end_date: e.target.value })} style={inputStyle} />
@@ -2916,7 +3054,7 @@ export default function AdminPage() {
                       </select>
                     </div>
                   )}
-                  {editForm.affiliation === 'missionary' && (<><div><label style={labelStyle}>SMA Name</label><input value={editForm.sma_name} onChange={e => setEditForm({...editForm, sma_name: e.target.value})} placeholder="SMA full name" style={inputStyle} /></div><div><label style={labelStyle}>SMA Contact</label><input value={editForm.sma_contact} onChange={e => setEditForm({...editForm, sma_contact: e.target.value})} placeholder="Phone or email" style={inputStyle} /></div></>)}
+                  {editForm.affiliation === 'missionary' && (<><div><label style={labelStyle}>SMA Name <span style={{ color: 'var(--danger)' }}>*</span></label><input value={editForm.sma_name} onChange={e => setEditForm({...editForm, sma_name: e.target.value})} placeholder="SMA full name" style={inputStyle} required /></div><div><label style={labelStyle}>SMA Contact <span style={{ color: 'var(--danger)' }}>*</span></label><input value={editForm.sma_contact} onChange={e => setEditForm({...editForm, sma_contact: e.target.value})} placeholder="Phone or email" style={inputStyle} required /></div></>)}
                   {editForm.affiliation === 'intern' && (<><div><label style={labelStyle}>Advisor Name</label><input value={editForm.advisor_name} onChange={e => setEditForm({...editForm, advisor_name: e.target.value})} placeholder="Advisor full name" style={inputStyle} /></div><div><label style={labelStyle}>Advisor Contact</label><input value={editForm.advisor_contact} onChange={e => setEditForm({...editForm, advisor_contact: e.target.value})} placeholder="Phone or email" style={inputStyle} /></div><div><label style={labelStyle}>School</label><input value={editForm.intern_school} onChange={e => setEditForm({...editForm, intern_school: e.target.value})} placeholder="University or institution" style={inputStyle} /></div><div><label style={labelStyle}>Dept / Company</label><input value={editForm.intern_department} onChange={e => setEditForm({...editForm, intern_department: e.target.value})} placeholder="Department or company name" style={inputStyle} /></div></>)}
                   {editForm.affiliation === 'student' && (<><div style={{ gridColumn: '1 / -1' }}><label style={labelStyle}>School</label><select value={editForm.school} onChange={e => setEditForm({...editForm, school: e.target.value})} style={inputStyle}><option value="">— Select school —</option>{SCHOOLS.map(s => <option key={s} value={s}>{s}</option>)}</select></div><div style={{ gridColumn: '1 / -1' }}><label style={labelStyle}>Major</label><select value={editForm.major || ''} onChange={e => setEditForm({...editForm, major: e.target.value})} style={inputStyle}><option value="">— Select major —</option>{MAJORS.map(m => <option key={m} value={m}>{m}</option>)}</select></div></>)}
                   {editForm.affiliation === 'provider' && (
@@ -2966,11 +3104,18 @@ export default function AdminPage() {
             MAX_FILE_SIZE={MAX_FILE_SIZE}
             schedule={schedule}
             onUnreadCountChange={setUnreadCount}
+            // No bottom nav on the admin page, but keep the mobile recipients
+            // sheet clear of the iOS home indicator, like the volunteer view.
+            sheetBottomOffset="env(safe-area-inset-bottom, 0px)"
           />
         )}
 
         {/* ── PIPELINE ──────────────────────────────────────────────────────── */}
-        {tab === 'pipeline' && <Pipeline supabase={supabase} profile={profile} onVolunteerCreated={() => loadVolunteers()} />}
+        {(tab === 'pipeline' || pipelineMounted.current) && (
+          <div style={{ display: tab === 'pipeline' ? 'block' : 'none' }}>
+            <Pipeline supabase={supabase} profile={profile} onVolunteerCreated={() => loadVolunteers()} onOpenVolunteer={(volunteerId) => { const v = volunteers.find(x => x.id === volunteerId); if (v) openVolunteer(v) }} />
+          </div>
+        )}
 
         {/* ── SHIFTS TAB ────────────────────────────────────────────────────── */}
         {tab === 'shifts' && (
@@ -3009,12 +3154,18 @@ export default function AdminPage() {
                   {filteredShifts.map(s => {
                     const isEditing = editingShiftId === s.id
                     const hours = calcShiftHours(s.clock_in, s.clock_out)
+                    const photoUrl = volunteerPhotoUrls[s.volunteer_id] || null
                     return (
                       <div key={s.id} style={{ padding: '0.85rem 1rem', background: 'var(--bg)', borderRadius: '10px', border: `1px solid ${isEditing ? 'var(--accent)' : 'var(--border)'}` }}>
                         {!isEditing ? (
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                              <div style={{ width: '32px', height: '32px', borderRadius: '50%', background: 'var(--surface)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 600, fontSize: '0.85rem', color: 'var(--accent)', flexShrink: 0 }}>{s.profiles?.full_name?.charAt(0)}</div>
+                              <VolunteerAvatar
+                                name={s.profiles?.full_name}
+                                photoUrl={photoUrl}
+                                size={32}
+                                onClick={() => openVolunteerById(s.volunteer_id)}
+                              />
                               <div>
                                 <p style={{ fontWeight: 500, fontSize: '0.9rem' }}>{s.profiles?.full_name}</p>
                                 <p style={{ color: 'var(--muted)', fontSize: '0.8rem', fontFamily: 'DM Mono, monospace' }}>{formatDateTime(s.clock_in)} → {s.clock_out ? formatDateTime(s.clock_out) : <span style={{ color: 'var(--accent)' }}>active</span>}</p>
@@ -3444,7 +3595,7 @@ export default function AdminPage() {
                   <label style={labelStyle}>End Date <span style={{ textTransform: 'none', color: 'var(--muted)', fontSize: '0.72rem' }}>(optional — auto-deactivates on this date)</span></label>
                   <input type="date" value={newEndDate} onChange={e => setNewEndDate(e.target.value)} style={inputStyle} />
                 </div>
-                {newAffiliation === 'missionary' && (<><div><label style={labelStyle}>SMA Name</label><input value={newSmaName} onChange={e => setNewSmaName(e.target.value)} placeholder="SMA full name" style={inputStyle} /></div><div><label style={labelStyle}>SMA Contact</label><input value={newSmaContact} onChange={e => setNewSmaContact(e.target.value)} placeholder="Phone or email" style={inputStyle} /></div></>)}
+                {newAffiliation === 'missionary' && (<><div><label style={labelStyle}>SMA Name <span style={{ color: 'var(--danger)' }}>*</span></label><input value={newSmaName} onChange={e => setNewSmaName(e.target.value)} placeholder="SMA full name" style={inputStyle} required /></div><div><label style={labelStyle}>SMA Contact <span style={{ color: 'var(--danger)' }}>*</span></label><input value={newSmaContact} onChange={e => setNewSmaContact(e.target.value)} placeholder="Phone or email" style={inputStyle} required /></div></>)}
                 {newAffiliation === 'student' && (<><div style={{ gridColumn: '1 / -1' }}><label style={labelStyle}>School</label><select value={newSchool} onChange={e => setNewSchool(e.target.value)} style={inputStyle}><option value="">— Select school —</option>{SCHOOLS.map(s => <option key={s} value={s}>{s}</option>)}</select></div><div style={{ gridColumn: '1 / -1' }}><label style={labelStyle}>Major</label><select value={newMajor} onChange={e => setNewMajor(e.target.value)} style={inputStyle}><option value="">— Select major —</option>{MAJORS.map(m => <option key={m} value={m}>{m}</option>)}</select></div></>)}
                 {newAffiliation === 'intern' && (<><div><label style={labelStyle}>Advisor Name</label><input value={newAdvisorName} onChange={e => setNewAdvisorName(e.target.value)} placeholder="Advisor full name" style={inputStyle} /></div><div><label style={labelStyle}>Advisor Contact</label><input value={newAdvisorContact} onChange={e => setNewAdvisorContact(e.target.value)} placeholder="Phone or email" style={inputStyle} /></div><div><label style={labelStyle}>School</label><input value={newInternSchool} onChange={e => setNewInternSchool(e.target.value)} placeholder="University or institution" style={inputStyle} /></div><div><label style={labelStyle}>Dept / Company</label><input value={newInternDepartment} onChange={e => setNewInternDepartment(e.target.value)} placeholder="Department or company" style={inputStyle} /></div></>)}
                 {newAffiliation === 'provider' && (
