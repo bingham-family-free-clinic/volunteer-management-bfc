@@ -2670,14 +2670,21 @@ export default function AdminPage() {
                             const coverShift = approvedCallout && dateCoverShifts.find(s => s.volunteer_id === approvedCallout.covered_by)
                             const coverName = coverShift ? coverShift.profiles?.full_name : null
                             return (
-                              <div key={entry.id} style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.3rem 0.6rem 0.3rem 0.75rem', borderRadius: '100px', fontSize: '0.85rem', background: approvedCallout ? 'rgba(96,165,250,0.08)' : 'rgba(2,65,107,0.08)', border: `1px solid ${editingEntryId === entry.id ? 'var(--accent)' : approvedCallout ? 'rgba(96,165,250,0.4)' : 'rgba(2,65,107,0.35)'}`, boxShadow: editingEntryId === entry.id ? '0 0 0 2px rgba(2,65,107,0.25)' : 'none', color: approvedCallout ? 'var(--warn)' : 'var(--text)' }}>
+                              <div key={entry.id} style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', maxWidth: '100%', minWidth: 0 }}>
+                                <div
+                                  role="button"
+                                  tabIndex={0}
+                                  title="Click to edit"
+                                  onClick={() => startEditEntry(entry)}
+                                  onKeyDown={e => { if (e.key === 'Enter' && e.target === e.currentTarget) startEditEntry(entry) }}
+                                  style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.5rem', padding: '0.3rem 0.6rem 0.3rem 0.75rem', borderRadius: '100px', fontSize: '0.85rem', background: approvedCallout ? 'rgba(96,165,250,0.08)' : 'rgba(2,65,107,0.08)', border: `1px solid ${editingEntryId === entry.id ? 'var(--accent)' : approvedCallout ? 'rgba(96,165,250,0.4)' : 'rgba(2,65,107,0.35)'}`, boxShadow: editingEntryId === entry.id ? '0 0 0 2px rgba(2,65,107,0.25)' : 'none', color: approvedCallout ? 'var(--warn)' : 'var(--text)', cursor: 'pointer', maxWidth: '100%', minWidth: 0, boxSizing: 'border-box', overflowWrap: 'anywhere' }}
+                                >
                                   {approvedCallout && <span style={{ fontSize: '0.7rem' }}>Substitution request</span>}
-                                  <span role="button" tabIndex={0} title="Click to edit" onClick={() => startEditEntry(entry)} onKeyDown={e => { if (e.key === 'Enter') startEditEntry(entry) }} style={{ textDecoration: approvedCallout ? 'line-through' : 'none', opacity: approvedCallout ? 0.6 : 1, cursor: 'pointer' }}>{entry.profiles?.full_name}</span>
-                                  {entry.notes && <span style={{ fontSize: '0.65rem', color: 'var(--muted)', fontStyle: 'italic' }}>({entry.notes})</span>}
+                                  <span style={{ textDecoration: approvedCallout ? 'line-through' : 'none', opacity: approvedCallout ? 0.6 : 1, minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere' }}>{entry.profiles?.full_name}</span>
+                                  {entry.notes && <span style={{ fontSize: '0.65rem', color: 'var(--muted)', fontStyle: 'italic', minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere' }}>({entry.notes})</span>}
                                   {(entry.start_date || entry.end_date) && <span style={{ fontSize: '0.65rem', color: 'var(--muted)', fontStyle: 'italic' }}>({entry.start_date ?? '...'} → {entry.end_date ?? '...'})</span>}
                                   {entry.week_pattern && entry.week_pattern !== 'every' && <span style={{ ...biweeklyBadge, fontSize: '0.65rem', borderRadius: '4px', padding: '0.1rem 0.35rem' }}>{entry.week_pattern === 'odd' ? '1st&3rd' : '2nd&4th'}</span>}
-                                  <button onClick={() => handleRemoveEntry(entry.id)} style={{ background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: '0.75rem', padding: '0 2px' }}>✕</button>
+                                  <button onClick={e => { e.stopPropagation(); handleRemoveEntry(entry.id) }} onKeyDown={e => { if (e.key === 'Enter') e.stopPropagation() }} aria-label="Remove volunteer from shift" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, width: '20px', height: '20px', padding: 0, background: 'none', border: 'none', borderRadius: '50%', color: 'var(--muted)', cursor: 'pointer', fontSize: '0.75rem', lineHeight: 1 }}>✕</button>
                                 </div>
                                 {coverName && <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', padding: '0.25rem 0.6rem 0.25rem 0.75rem', borderRadius: '100px', fontSize: '0.82rem', background: 'rgba(96,165,250,0.1)', border: '1px solid rgba(96,165,250,0.35)', color: '#60a5fa', marginLeft: '0.5rem' }}><span style={{ fontSize: '0.7rem' }}>cover</span><span>{coverName}</span></div>}
                               </div>
