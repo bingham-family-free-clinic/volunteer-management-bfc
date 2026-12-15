@@ -3168,7 +3168,7 @@ function VolunteerPageInner() {
 
             {/* ── Affiliation — volunteer-facing Step 1 from the pipeline ── */}
             {onboardingApp?.stage === 'onboarding' && (
-              <div style={{ marginTop: '1.25rem', paddingTop: '1.25rem' }}>
+              <div>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', marginBottom: '0.3rem', flexWrap: 'wrap' }}>
                   <h2 style={{ fontWeight: 600, fontSize: '1.05rem' }}>Affiliation</h2>
                 </div>
