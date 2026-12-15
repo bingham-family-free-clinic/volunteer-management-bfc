@@ -2203,6 +2203,26 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpen
     return true
   }
 
+  // Switching onboarding step tabs attempts to save the current step's data
+  // first, so admins don't have to click "Save & Next" to keep their edits.
+  async function handleOnboardTabSwitch(applicantId, nextStep) {
+    if (nextStep === onboardStep || savingStep) return
+    let patch = null
+    if (onboardStep === 1 && onboardForm.affiliation) {
+      patch = {
+        onboard_affiliation: onboardForm.affiliation,
+        onboard_affil_data: buildAffilData(),
+      }
+    } else if (onboardStep === 2 && onboardForm.default_role) {
+      patch = { onboard_default_role: onboardForm.default_role }
+    }
+    if (patch) {
+      const ok = await saveOnboardProgress(applicantId, patch)
+      if (!ok) return
+    }
+    setOnboardStep(nextStep)
+  }
+
   // ─── Admin notes (application/needs/wants) ────────────────────────────────
   async function saveApplicantNotes(applicantId, value) {
     setSavingNotes(true)
@@ -4749,7 +4769,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpen
                 { n: 2, label: 'Position',     valid: step2Valid },
                 { n: 3, label: 'Checklist',    valid: checklistCount > 0 },
               ].map(({ n, label, valid }) => (
-                <button key={n} onClick={() => setOnboardStep(n)} style={{ padding: '0.35rem 0.85rem', borderRadius: '8px', fontSize: '0.78rem', fontWeight: onboardStep === n ? 700 : 500, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', border: `1px solid ${onboardStep === n ? C.blue : valid ? C.blue + '44' : 'var(--border)'}`, background: onboardStep === n ? C.blue + '18' : 'var(--bg)', color: onboardStep === n ? C.blue : valid ? C.blue : 'var(--muted)' }}>
+                <button key={n} onClick={() => handleOnboardTabSwitch(applicant.id, n)} style={{ padding: '0.35rem 0.85rem', borderRadius: '8px', fontSize: '0.78rem', fontWeight: onboardStep === n ? 700 : 500, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', border: `1px solid ${onboardStep === n ? C.blue : valid ? C.blue + '44' : 'var(--border)'}`, background: onboardStep === n ? C.blue + '18' : 'var(--bg)', color: onboardStep === n ? C.blue : valid ? C.blue : 'var(--muted)' }}>
                   {valid && onboardStep !== n ? `${label} ✓` : label}
                 </button>
               ))}
@@ -4789,7 +4809,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpen
                   })}
                 </div>
                 <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end' }}>
-                  <button onClick={() => setOnboardStep(1)} style={ghostBtn()}>Back</button>
+                  <button onClick={() => handleOnboardTabSwitch(applicant.id, 1)} style={ghostBtn()}>Back</button>
                   <button onClick={async () => { const ok = await saveOnboardProgress(applicant.id, { onboard_default_role: onboardForm.default_role || null }); if (ok) setOnboardStep(3) }} disabled={!step2Valid || savingStep} style={solidBtn(C.blue, !step2Valid || savingStep)}>Save &amp; Next</button>
                 </div>
               </div>
@@ -4850,7 +4870,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpen
                 )}
 
                 <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-                  <button onClick={() => setOnboardStep(2)} style={ghostBtn()}>Back</button>
+                  <button onClick={() => handleOnboardTabSwitch(applicant.id, 2)} style={ghostBtn()}>Back</button>
 
                 </div>
 

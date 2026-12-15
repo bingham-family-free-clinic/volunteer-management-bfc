@@ -3027,7 +3027,9 @@ function VolunteerPageInner() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
 
               {/* Clock in / out banner. "Today's Shift" + role only appear when
-                  the volunteer is actually scheduled today. */}
+                  the volunteer is actually scheduled today. Hidden while the
+                  volunteer is still in onboarding. */}
+              {!isOnboardingStage && (
               <div style={{ ...S.card, background: 'var(--surface)', boxShadow: '0 4px 10px rgba(2,65,107,0.12)', padding: '1.1rem' }}>
                 {showShiftInfo && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', marginBottom: '0.9rem' }}>
@@ -3072,6 +3074,7 @@ function VolunteerPageInner() {
                   </div>
                 )}
               </div>
+              )}
 
               {/* Quick actions */}
               {!isOnboardingStage && (
