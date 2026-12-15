@@ -8,6 +8,7 @@ import {
   ONBOARDING_DOCS,
   ONBOARDING_FILE_DOCS,
   ONBOARDING_FORM_DOC_KEYS,
+  ONBOARDING_FORM_DOCS,
   ONBOARDING_UPLOAD_DOCS,
   getRequiredDocKeys,
   hasSavedOnboardingPrefs,
@@ -1635,15 +1636,11 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpen
   // local edits per stage before saving
   const [templateDrafts,   setTemplateDrafts]   = useState({})
 
-  // ── Parking pass modal state ───────────────────────────────────────────────
-  const [parkingPassModal,  setParkingPassModal]  = useState(null)
-  const [parkingPassSaving, setParkingPassSaving] = useState(false)
-  const parkingPassIframeRef = useRef(null)
-
-  // ── Confidentiality agreement modal state ─────────────────────────────────
-  const [confidentialityModal,  setConfidentialityModal]  = useState(null)
-  const [confidentialitySaving, setConfidentialitySaving] = useState(false)
-  const confidentialityIframeRef = useRef(null)
+  // ── Onboarding form document modal state (parking pass, confidentiality,
+  //    attendance policies) ──────────────────────────────────────────────────
+  const [formModal,  setFormModal]  = useState(null)   // { itemKey, applicantId, applicantName, isRecent } | null
+  const [formSaving, setFormSaving] = useState(false)
+  const formIframeRef = useRef(null)
 
   // Recently Added state
   const [recentChecklist,    setRecentChecklist]    = useState({})
@@ -1682,6 +1679,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpen
     background_check: false,
     welcome_packet: false,
     parking_pass: false,
+    attendance_policies: false,
     id_check: false,
     profile_picture: false,
     immunization: false,
@@ -1694,6 +1692,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpen
     immunization_url: null,
     tb_test_url: null,
     parking_pass_url: null,
+    attendance_policies_url: null,
     volunteer_uploads: [],
   }
   const [checklist,       setChecklist]       = useState(EMPTY_CHECKLIST)
@@ -1859,123 +1858,81 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpen
     [staffingWaitlist]
   )
 
-  // ── Parking pass PDF message listener ─────────────────────────────────────
+  // ── Onboarding form document PDF message listener ─────────────────────────
+  // Handles every form document in ONBOARDING_FORM_DOCS (parking pass,
+  // confidentiality agreement, attendance policies). The iframe posts
+  // `<form>_pdf`; we save the PDF to the item's bucket and checklist columns.
   useEffect(() => {
     async function onMessage(e) {
-      if (!e.data || e.data.type !== 'parking_pass_pdf') return
-      if (!parkingPassModal) return
+      if (!e.data || !formModal) return
+      const item = ONBOARDING_FORM_DOCS.find(d => d.key === formModal.itemKey)
+      if (!item) return
+      if (e.data.type !== `${item.form}_pdf`) return
 
-      const { base64, volunteer_name, date_issued } = e.data
-      const { applicantId, isRecent } = parkingPassModal
+      const { base64, printed_name, volunteer_name, date_signed, date_issued } = e.data
+      const signer = (printed_name || volunteer_name || '').trim()
+      const signedDate = date_signed || date_issued || ''
+      const { applicantId, isRecent } = formModal
 
-      setParkingPassSaving(true)
+      setFormSaving(true)
       try {
         const byteChars = atob(base64)
         const byteNums  = new Array(byteChars.length)
         for (let i = 0; i < byteChars.length; i++) byteNums[i] = byteChars.charCodeAt(i)
         const blob     = new Blob([new Uint8Array(byteNums)], { type: 'application/pdf' })
-        const filename = `${applicantId}/parking_pass-${Date.now()}.pdf`
+        const filename = `${applicantId}/${item.key}-${Date.now()}.pdf`
 
         const { error: upErr } = await supabase.storage
-          .from('onboarding-parking-passes').upload(filename, blob, { contentType: 'application/pdf', upsert: true })
+          .from(item.bucket).upload(filename, blob, { contentType: 'application/pdf', upsert: true })
 
         if (upErr) {
           msg(upErr.message, 'error')
-          parkingPassIframeRef.current?.contentWindow?.postMessage(
-            { type: 'parking_pass_error', message: upErr.message }, '*'
+          formIframeRef.current?.contentWindow?.postMessage(
+            { type: `${item.form}_error`, message: upErr.message }, '*'
           )
-          setParkingPassSaving(false)
+          setFormSaving(false)
           return
         }
 
         if (isRecent) {
-          const next = { ...(recentChecklist[applicantId] || { ...EMPTY_CHECKLIST }), parking_pass: true, parking_pass_url: filename }
+          const next = {
+            ...(recentChecklist[applicantId] || { ...EMPTY_CHECKLIST }),
+            [item.key]: true,
+            [item.urlKey]: filename,
+          }
           setRecentChecklist(prev => ({ ...prev, [applicantId]: next }))
         } else {
-          setChecklist(prev => ({ ...prev, parking_pass: true, parking_pass_url: filename }))
+          setChecklist(prev => ({ ...prev, [item.key]: true, [item.urlKey]: filename }))
         }
         // The admin filled this out, so it's no longer a volunteer upload.
-        clearVolunteerUploadFlag(applicantId, 'parking_pass', isRecent)
-        await saveGeneratedForm(applicantId, { key: 'parking_pass', urlKey: 'parking_pass_url', bucket: 'onboarding-parking-passes', label: 'parking pass' }, filename)
+        clearVolunteerUploadFlag(applicantId, item.key, isRecent)
+        await saveGeneratedForm(applicantId, item, filename)
 
-        await audit('parking_pass_generated', 'applicant', applicantId, volunteer_name,
-          `Issued ${date_issued}`)
+        if (item.key === 'parking_pass') {
+          await audit('parking_pass_generated', 'applicant', applicantId, signer,
+            `Issued ${signedDate}`)
+        } else {
+          await audit(`${item.key}_signed`, 'applicant', applicantId, signer,
+            `Signed by ${signer} on ${signedDate}`)
+        }
 
-        parkingPassIframeRef.current?.contentWindow?.postMessage({ type: 'parking_pass_saved' }, '*')
-        msg('Parking pass PDF saved')
-        setParkingPassModal(null)
+        formIframeRef.current?.contentWindow?.postMessage(
+          { type: `${item.form}_saved` }, '*'
+        )
+        msg(`${item.label} PDF saved`)
+        setFormModal(null)
       } catch (err) {
         msg(err.message || 'Upload failed', 'error')
-        parkingPassIframeRef.current?.contentWindow?.postMessage(
-          { type: 'parking_pass_error', message: err.message }, '*'
+        formIframeRef.current?.contentWindow?.postMessage(
+          { type: `${item.form}_error`, message: err.message }, '*'
         )
       }
-      setParkingPassSaving(false)
+      setFormSaving(false)
     }
 
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [parkingPassModal, checklist, recentChecklist])
-
-  // ── Confidentiality agreement PDF message listener ────────────────────────
-  useEffect(() => {
-    async function onMessage(e) {
-      if (!e.data || e.data.type !== 'confidentiality_agreement_pdf') return
-      if (!confidentialityModal) return
-
-      const { base64, printed_name, date_signed } = e.data
-      const { applicantId, isRecent } = confidentialityModal
-
-      setConfidentialitySaving(true)
-      try {
-        const byteChars = atob(base64)
-        const byteNums  = new Array(byteChars.length)
-        for (let i = 0; i < byteChars.length; i++) byteNums[i] = byteChars.charCodeAt(i)
-        const blob     = new Blob([new Uint8Array(byteNums)], { type: 'application/pdf' })
-        const filename = `${applicantId}/confidentiality_agreement-${Date.now()}.pdf`
-
-        const { error: upErr } = await supabase.storage
-          .from('onboarding-confidentiality').upload(filename, blob, { contentType: 'application/pdf', upsert: true })
-
-        if (upErr) {
-          msg(upErr.message, 'error')
-          confidentialityIframeRef.current?.contentWindow?.postMessage(
-            { type: 'confidentiality_agreement_error', message: upErr.message }, '*'
-          )
-          setConfidentialitySaving(false)
-          return
-        }
-
-        if (isRecent) {
-          const next = { ...(recentChecklist[applicantId] || { ...EMPTY_CHECKLIST }), confidentiality_agreement: true, confidentiality_url: filename }
-          setRecentChecklist(prev => ({ ...prev, [applicantId]: next }))
-        } else {
-          setChecklist(prev => ({ ...prev, confidentiality_agreement: true, confidentiality_url: filename }))
-        }
-        // The admin filled this out, so it's no longer a volunteer upload.
-        clearVolunteerUploadFlag(applicantId, 'confidentiality_agreement', isRecent)
-        await saveGeneratedForm(applicantId, { key: 'confidentiality_agreement', urlKey: 'confidentiality_url', bucket: 'onboarding-confidentiality', label: 'confidentiality agreement' }, filename)
-
-        await audit('confidentiality_agreement_signed', 'applicant', applicantId, printed_name,
-          `Signed by ${printed_name} on ${date_signed}`)
-
-        confidentialityIframeRef.current?.contentWindow?.postMessage(
-          { type: 'confidentiality_agreement_saved' }, '*'
-        )
-        msg('Confidentiality agreement PDF saved')
-        setConfidentialityModal(null)
-      } catch (err) {
-        msg(err.message || 'Upload failed', 'error')
-        confidentialityIframeRef.current?.contentWindow?.postMessage(
-          { type: 'confidentiality_agreement_error', message: err.message }, '*'
-        )
-      }
-      setConfidentialitySaving(false)
-    }
-
-    window.addEventListener('message', onMessage)
-    return () => window.removeEventListener('message', onMessage)
-  }, [confidentialityModal, checklist, recentChecklist])
+  }, [formModal, checklist, recentChecklist])
 
   // ─── Loaders ──────────────────────────────────────────────────────────────
 
@@ -2059,6 +2016,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpen
           background_check: row.background_check ?? false,
           welcome_packet:   row.welcome_packet   ?? false,
           parking_pass:     row.parking_pass     ?? false,
+          attendance_policies: row.attendance_policies ?? false,
           id_check:         row.id_check         ?? false,
           profile_picture:  row.profile_picture   ?? false,
           immunization:     row.immunization     ?? false,
@@ -2071,6 +2029,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpen
           immunization_url: row.immunization_url ?? null,
           tb_test_url:      row.tb_test_url      ?? null,
           parking_pass_url: row.parking_pass_url ?? null,
+          attendance_policies_url: row.attendance_policies_url ?? null,
           volunteer_uploads: row.volunteer_uploads ?? [],
         }
       })
@@ -2130,6 +2089,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpen
       background_check: data.background_check ?? false,
       welcome_packet:   data.welcome_packet   ?? false,
       parking_pass:     data.parking_pass     ?? false,
+      attendance_policies: data.attendance_policies ?? false,
       id_check:         data.id_check         ?? false,
       profile_picture:  data.profile_picture   ?? false,
       immunization:     data.immunization     ?? false,
@@ -2142,6 +2102,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpen
       immunization_url: data.immunization_url ?? null,
       tb_test_url:      data.tb_test_url      ?? null,
       parking_pass_url: data.parking_pass_url ?? null,
+      attendance_policies_url: data.attendance_policies_url ?? null,
       volunteer_uploads: data.volunteer_uploads ?? [],
     } : EMPTY_CHECKLIST)
   }
@@ -2488,6 +2449,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpen
         background_check: false,
         welcome_packet: false,
         parking_pass: false,
+        attendance_policies: false,
         id_check: false,
         profile_picture: false,
         immunization: false,
@@ -3903,10 +3865,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpen
     const fileName    = path ? path.split('/').pop() : null
     const isVolunteer = (checklist.volunteer_uploads || []).includes(item.key)
 
-    const openForm = () => {
-      if (item.key === 'confidentiality_agreement') openConfidentialityModal(applicantId, applicantName)
-      else openParkingPassModal(applicantId, applicantName)
-    }
+    const openForm = () => openFormModal(item, applicantId, applicantName)
 
     const btnStyle = { padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }
 
@@ -3975,10 +3934,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpen
     const fileName    = path ? path.split('/').pop() : null
     const isVolunteer = (recentChecklist[applicantId]?.volunteer_uploads || []).includes(item.key)
 
-    const openForm = () => {
-      if (item.key === 'confidentiality_agreement') openConfidentialityModal(applicantId, applicantName, true)
-      else openParkingPassModal(applicantId, applicantName, true)
-    }
+    const openForm = () => openFormModal(item, applicantId, applicantName, true)
 
     const btnStyle = { padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }
 
@@ -4287,83 +4243,43 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpen
     )
   }
 
-  // ─── Parking pass modal helpers ───────────────────────────────────────────
+  // ─── Onboarding form document modal helpers ───────────────────────────────
 
-  function openParkingPassModal(applicantId, applicantName, isRecent = false) {
-    setParkingPassModal({ applicantId, applicantName, isRecent })
-    setParkingPassSaving(false)
+  function openFormModal(item, applicantId, applicantName, isRecent = false) {
+    setFormModal({ itemKey: item.key, applicantId, applicantName, isRecent })
+    setFormSaving(false)
   }
 
-  function ParkingPassModal() {
-    if (!parkingPassModal) return null
-    const { applicantName } = parkingPassModal
+  function OnboardingFormModal() {
+    if (!formModal) return null
+    const item = ONBOARDING_FORM_DOCS.find(d => d.key === formModal.itemKey)
+    if (!item) return null
+    const { applicantName } = formModal
     const today  = new Date().toISOString().slice(0, 10)
     const params = new URLSearchParams({ name: applicantName || '', date: today })
-    const src    = `/parking_pass.html?${params.toString()}`
+    const src    = `/${item.formPage}?${params.toString()}`
 
     return (
       <div
         style={{ position: 'fixed', inset: 0, zIndex: 200, background: 'rgba(2,30,55,0.55)', backdropFilter: 'blur(3px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1.5rem' }}
-        onClick={e => { if (e.target === e.currentTarget) setParkingPassModal(null) }}
+        onClick={e => { if (e.target === e.currentTarget) setFormModal(null) }}
       >
-        <div style={{ background: 'var(--surface)', borderRadius: '14px', border: '1px solid var(--border)', boxShadow: '0 8px 48px rgba(2,65,107,0.22)', width: '100%', maxWidth: 600, maxHeight: '92vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+        <div style={{ background: 'var(--surface)', borderRadius: '14px', border: '1px solid var(--border)', boxShadow: '0 8px 48px rgba(2,65,107,0.22)', width: '100%', maxWidth: item.formWidth || 760, maxHeight: '92vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.85rem 1.25rem', borderBottom: '1px solid var(--border)', background: 'var(--bg)' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-              <span style={{ fontSize: '0.82rem', fontWeight: 700, color: C.primary, fontFamily: 'DM Sans, sans-serif', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Parking Pass</span>
+              <span style={{ fontSize: '0.82rem', fontWeight: 700, color: C.primary, fontFamily: 'DM Sans, sans-serif', textTransform: 'uppercase', letterSpacing: '0.06em' }}>{item.label}</span>
               {applicantName && <span style={{ fontSize: '0.82rem', color: 'var(--muted)', fontFamily: 'DM Sans, sans-serif' }}>— {applicantName}</span>}
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-              {parkingPassSaving && <span style={{ fontSize: '0.78rem', color: C.blue, fontStyle: 'italic', fontFamily: 'DM Sans, sans-serif' }}>Saving PDF…</span>}
-              <button onClick={() => setParkingPassModal(null)} style={{ background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: '1.2rem', lineHeight: 1, padding: '0.1rem 0.3rem' }} title="Close">×</button>
+              {formSaving && <span style={{ fontSize: '0.78rem', color: C.blue, fontStyle: 'italic', fontFamily: 'DM Sans, sans-serif' }}>Saving PDF…</span>}
+              <button onClick={() => setFormModal(null)} style={{ background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: '1.2rem', lineHeight: 1, padding: '0.1rem 0.3rem' }} title="Close">×</button>
             </div>
           </div>
           <iframe
-            ref={parkingPassIframeRef}
+            ref={formIframeRef}
             src={src}
-            title="Volunteer Parking Pass"
-            style={{ flex: 1, border: 'none', minHeight: 580, background: '#f9fafb' }}
-            sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-          />
-        </div>
-      </div>
-    )
-  }
-
-  // ─── Confidentiality agreement modal helpers ──────────────────────────────
-
-  function openConfidentialityModal(applicantId, applicantName, isRecent = false) {
-    setConfidentialityModal({ applicantId, applicantName, isRecent })
-    setConfidentialitySaving(false)
-  }
-
-  function ConfidentialityModal() {
-    if (!confidentialityModal) return null
-    const { applicantName } = confidentialityModal
-    const today  = new Date().toISOString().slice(0, 10)
-    const params = new URLSearchParams({ name: applicantName || '', date: today })
-    const src    = `/confidentiality_agreement.html?${params.toString()}`
-
-    return (
-      <div
-        style={{ position: 'fixed', inset: 0, zIndex: 200, background: 'rgba(2,30,55,0.55)', backdropFilter: 'blur(3px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1.5rem' }}
-        onClick={e => { if (e.target === e.currentTarget) setConfidentialityModal(null) }}
-      >
-        <div style={{ background: 'var(--surface)', borderRadius: '14px', border: '1px solid var(--border)', boxShadow: '0 8px 48px rgba(2,65,107,0.22)', width: '100%', maxWidth: 760, maxHeight: '92vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.85rem 1.25rem', borderBottom: '1px solid var(--border)', background: 'var(--bg)' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-              <span style={{ fontSize: '0.82rem', fontWeight: 700, color: C.primary, fontFamily: 'DM Sans, sans-serif', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Confidentiality Agreement</span>
-              {applicantName && <span style={{ fontSize: '0.82rem', color: 'var(--muted)', fontFamily: 'DM Sans, sans-serif' }}>— {applicantName}</span>}
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-              {confidentialitySaving && <span style={{ fontSize: '0.78rem', color: C.blue, fontStyle: 'italic', fontFamily: 'DM Sans, sans-serif' }}>Saving PDF…</span>}
-              <button onClick={() => setConfidentialityModal(null)} style={{ background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: '1.2rem', lineHeight: 1, padding: '0.1rem 0.3rem' }} title="Close">×</button>
-            </div>
-          </div>
-          <iframe
-            ref={confidentialityIframeRef}
-            src={src}
-            title="Volunteer & Student Confidentiality Agreement"
-            style={{ flex: 1, border: 'none', minHeight: 680, background: '#f9fafb' }}
+            title={item.label}
+            style={{ flex: 1, border: 'none', minHeight: item.key === 'parking_pass' ? 580 : 680, background: '#f9fafb' }}
             sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
           />
         </div>
@@ -4937,8 +4853,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpen
         {toast && <Toast toast={toast} />}
         <AffiliationModal />
         <RejectModal />
-        <ParkingPassModal />
-        <ConfidentialityModal />
+        <OnboardingFormModal />
       </div>
     )
   }
@@ -5126,8 +5041,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpen
 
       <AffiliationModal />
       <RejectModal />
-      <ParkingPassModal />
-      <ConfidentialityModal />
+      <OnboardingFormModal />
       <CompareApplicantsOverlay />
 
       <style>{`@keyframes spin { to { transform: rotate(360deg) } }`}</style>

@@ -7,7 +7,7 @@
 -- 1.  Adds onboarding_checklists.volunteer_uploads so the admin pipeline can
 --     flag files that were uploaded by the volunteer. Existing rows get an
 --     empty array, which is interpreted as "uploaded by an admin". Also adds
---     the two form-document URL columns.
+--     the form-document URL columns.
 -- 1b. Ensures every column and constraint the RPCs and the training-stage
 --     retirement rely on exists, and checks their types, so a problem stops the
 --     migration here with a clear message instead of failing on the first RPC
@@ -18,10 +18,11 @@
 --     without clobbering other columns. The volunteer RPC allows the write even
 --     when the item isn't required for their position or is already approved —
 --     the approval tick is cleared instead so the new files get re-reviewed.
---     The five uploaded documents are covered, plus the two documents the
---     volunteer fills out as a form (parking pass, confidentiality agreement),
---     whose PDF is saved for them instead of being attached. Both RPCs return
---     the path they replaced so the caller can delete the old file.
+--     The six uploaded documents are covered, plus the three documents the
+--     volunteer fills out as a form (parking pass, confidentiality agreement,
+--     attendance policies), whose PDF is saved for them instead of being
+--     attached. Both RPCs return the path they replaced so the caller can
+--     delete the old file.
 -- 3.  Adds SELECT access so volunteers can read their own application row and
 --     checklist state.
 -- 4.  Adds storage policies for the seven volunteer-facing onboarding buckets,
@@ -46,14 +47,17 @@ alter table public.onboarding_checklists
 comment on column public.onboarding_checklists.volunteer_uploads is
   'Checklist item keys whose current file was uploaded by the volunteer. Empty/missing key = admin upload.';
 
--- The two form documents (parking pass, confidentiality agreement) store their
--- PDF path here. The columns are only added when missing, so this is a no-op on
--- a table that already has them.
+-- The form documents (parking pass, confidentiality agreement, attendance
+-- policies) store their PDF path here. The columns are only added when missing,
+-- so this is a no-op on a table that already has them.
 alter table public.onboarding_checklists
   add column if not exists confidentiality_url text;
 
 alter table public.onboarding_checklists
   add column if not exists parking_pass_url text;
+
+alter table public.onboarding_checklists
+  add column if not exists attendance_policies_url text;
 
 -- ─── 1b. Schema guarantees and preflight ─────────────────────────────────────
 -- plpgsql does not check column names when a function is created, so a missing
@@ -70,6 +74,7 @@ alter table public.onboarding_checklists
   add column if not exists licenses_certifications    boolean not null default false,
   add column if not exists confidentiality_agreement  boolean not null default false,
   add column if not exists parking_pass               boolean not null default false,
+  add column if not exists attendance_policies        boolean not null default false,
   add column if not exists welcome_packet             boolean not null default false,
   add column if not exists background_check_url       text,
   add column if not exists id_check_url               text,
@@ -233,7 +238,7 @@ begin
 
   if p_item_key is null or p_item_key not in (
     'background_check', 'id_check', 'profile_picture', 'immunization', 'tb_test', 'licenses_certifications',
-    'confidentiality_agreement', 'parking_pass'
+    'confidentiality_agreement', 'parking_pass', 'attendance_policies'
   ) then
     raise exception 'Unknown document type';
   end if;
@@ -274,10 +279,11 @@ begin
     licenses_certifications,
     confidentiality_agreement,
     parking_pass,
+    attendance_policies,
     welcome_packet,
     volunteer_uploads
   )
-  values (p_applicant_id, false, false, false, false, false, false, false, false, '{}')
+  values (p_applicant_id, false, false, false, false, false, false, false, false, false, '{}')
   on conflict (applicant_id) do nothing;
 
   -- Lock the row and read this item's current path.
@@ -290,6 +296,7 @@ begin
            when 'licenses_certifications'    then licenses_url
            when 'confidentiality_agreement'  then confidentiality_url
            when 'parking_pass'               then parking_pass_url
+           when 'attendance_policies'        then attendance_policies_url
          end
     into v_current
     from public.onboarding_checklists
@@ -311,6 +318,7 @@ begin
          licenses_certifications = case when p_item_key = 'licenses_certifications' then false else licenses_certifications end,
          confidentiality_agreement = case when p_item_key = 'confidentiality_agreement' then false else confidentiality_agreement end,
          parking_pass     = case when p_item_key = 'parking_pass' then false else parking_pass end,
+         attendance_policies = case when p_item_key = 'attendance_policies' then false else attendance_policies end,
          background_check_url = case when p_item_key = 'background_check' then p_url else background_check_url end,
          id_check_url         = case when p_item_key = 'id_check' then p_url else id_check_url end,
          profile_picture_url  = case when p_item_key = 'profile_picture' then p_url else profile_picture_url end,
@@ -319,6 +327,7 @@ begin
          licenses_url         = case when p_item_key = 'licenses_certifications' then p_url else licenses_url end,
          confidentiality_url  = case when p_item_key = 'confidentiality_agreement' then p_url else confidentiality_url end,
          parking_pass_url     = case when p_item_key = 'parking_pass' then p_url else parking_pass_url end,
+         attendance_policies_url = case when p_item_key = 'attendance_policies' then p_url else attendance_policies_url end,
          volunteer_uploads    = array(
            select distinct k
              from unnest(coalesce(volunteer_uploads, '{}'::text[]) || array[p_item_key]) as t(k)
@@ -398,10 +407,11 @@ begin
     licenses_certifications,
     confidentiality_agreement,
     parking_pass,
+    attendance_policies,
     welcome_packet,
     volunteer_uploads
   )
-  values (p_applicant_id, false, false, false, false, false, false, false, false, '{}')
+  values (p_applicant_id, false, false, false, false, false, false, false, false, false, '{}')
   on conflict (applicant_id) do nothing;
 
   -- Lock the row and read this item's current path.
@@ -501,15 +511,18 @@ insert into storage.buckets (id, name, public)
 values ('onboarding-profile-pictures', 'onboarding-profile-pictures', false)
 on conflict (id) do nothing;
 
+insert into storage.buckets (id, name, public)
+values ('onboarding-attendance-policies', 'onboarding-attendance-policies', false)
+on conflict (id) do nothing;
+
 -- ─── 4. Volunteer storage access ─────────────────────────────────────────────
 -- Files are written to <application id>/<item key>-<timestamp>.zip by
--- app/volunteer/page.js, matching the admin pipeline's path scheme. The two
--- form documents (parking pass, confidentiality agreement) are written the
--- same way, with .pdf instead of .zip.
+-- app/volunteer/page.js, matching the admin pipeline's path scheme. The form
+-- documents (parking pass, confidentiality agreement, attendance policies) are
+-- written the same way, with .pdf instead of .zip.
 --
 -- Safe to re-run: each policy is dropped and recreated with the same name and
--- the full bucket list, so an already-applied run picks up the two form
--- buckets.
+-- the full bucket list, so an already-applied run picks up the form buckets.
 
 drop policy if exists "Volunteers can read own onboarding documents" on storage.objects;
 create policy "Volunteers can read own onboarding documents"
@@ -525,7 +538,8 @@ create policy "Volunteers can read own onboarding documents"
       'onboarding-tb-tests',
       'onboarding-licenses',
       'onboarding-confidentiality',
-      'onboarding-parking-passes'
+      'onboarding-parking-passes',
+      'onboarding-attendance-policies'
     ])
     and exists (
       select 1
@@ -549,7 +563,8 @@ create policy "Volunteers can upload own onboarding documents"
       'onboarding-tb-tests',
       'onboarding-licenses',
       'onboarding-confidentiality',
-      'onboarding-parking-passes'
+      'onboarding-parking-passes',
+      'onboarding-attendance-policies'
     ])
     and exists (
       select 1
@@ -573,7 +588,8 @@ create policy "Volunteers can update own onboarding documents"
       'onboarding-tb-tests',
       'onboarding-licenses',
       'onboarding-confidentiality',
-      'onboarding-parking-passes'
+      'onboarding-parking-passes',
+      'onboarding-attendance-policies'
     ])
     and exists (
       select 1
@@ -591,7 +607,8 @@ create policy "Volunteers can update own onboarding documents"
       'onboarding-tb-tests',
       'onboarding-licenses',
       'onboarding-confidentiality',
-      'onboarding-parking-passes'
+      'onboarding-parking-passes',
+      'onboarding-attendance-policies'
     ])
     and exists (
       select 1
@@ -734,54 +751,46 @@ end
 $$;
 
 -- ─── 8. Admin access to the onboarding form document buckets ────────────────
--- The parking pass and confidentiality agreement live in their own buckets
--- (the volunteer or an admin fills out the form and the PDF is saved there).
--- The pipeline uploads those PDFs and opens them from the onboarding
--- checklist, which needs the same read/write access as the five upload
+-- The parking pass, confidentiality agreement, and attendance policies live in
+-- their own buckets (the volunteer or an admin fills out the form and the PDF
+-- is saved there). The pipeline uploads those PDFs and opens them from the
+-- onboarding checklist, which needs the same read/write access as the upload
 -- buckets.
 --
--- Safe to re-run: the policy is only created when it is missing, and it is
--- additive — it never replaces an existing policy.
+-- Safe to re-run: the policy is dropped and recreated with the full bucket
+-- list, so an already-applied run picks up new form buckets.
 
-do $$
-begin
-  if not exists (
-    select 1 from pg_policies
-     where schemaname = 'storage'
-       and tablename = 'objects'
-       and policyname = 'Admins can manage onboarding form documents'
-  ) then
-    create policy "Admins can manage onboarding form documents"
-      on storage.objects
-      for all
-      to authenticated
-      using (
-        bucket_id = any (array[
-          'onboarding-confidentiality',
-          'onboarding-parking-passes'
-        ])
-        and exists (
-          select 1
-            from public.profiles p
-           where p.id = auth.uid()
-             and p.role = 'admin'
-        )
-      )
-      with check (
-        bucket_id = any (array[
-          'onboarding-confidentiality',
-          'onboarding-parking-passes'
-        ])
-        and exists (
-          select 1
-            from public.profiles p
-           where p.id = auth.uid()
-             and p.role = 'admin'
-        )
-      );
-  end if;
-end
-$$;
+drop policy if exists "Admins can manage onboarding form documents" on storage.objects;
+create policy "Admins can manage onboarding form documents"
+  on storage.objects
+  for all
+  to authenticated
+  using (
+    bucket_id = any (array[
+      'onboarding-confidentiality',
+      'onboarding-parking-passes',
+      'onboarding-attendance-policies'
+    ])
+    and exists (
+      select 1
+        from public.profiles p
+       where p.id = auth.uid()
+         and p.role = 'admin'
+    )
+  )
+  with check (
+    bucket_id = any (array[
+      'onboarding-confidentiality',
+      'onboarding-parking-passes',
+      'onboarding-attendance-policies'
+    ])
+    and exists (
+      select 1
+        from public.profiles p
+       where p.id = auth.uid()
+         and p.role = 'admin'
+    )
+  );
 
 -- ─── 8b. Admin access to the resumes bucket ─────────────────────────────────
 -- The Recently Added panel treats the resume like every other document: the
@@ -988,7 +997,7 @@ begin
 
   if p_item_key is null or p_item_key not in (
     'background_check', 'id_check', 'profile_picture', 'immunization', 'tb_test', 'licenses_certifications',
-    'confidentiality_agreement', 'parking_pass'
+    'confidentiality_agreement', 'parking_pass', 'attendance_policies'
   ) then
     raise exception 'Unknown document type';
   end if;
@@ -1011,6 +1020,7 @@ begin
          licenses_certifications = case when p_item_key = 'licenses_certifications' then false else licenses_certifications end,
          confidentiality_agreement = case when p_item_key = 'confidentiality_agreement' then false else confidentiality_agreement end,
          parking_pass     = case when p_item_key = 'parking_pass' then false else parking_pass end,
+         attendance_policies = case when p_item_key = 'attendance_policies' then false else attendance_policies end,
          updated_at = now()
    where applicant_id = p_applicant_id;
 end;
@@ -1059,7 +1069,7 @@ begin
 
   if p_item_key is null or p_item_key not in (
     'background_check', 'id_check', 'profile_picture', 'immunization', 'tb_test', 'licenses_certifications',
-    'confidentiality_agreement', 'parking_pass'
+    'confidentiality_agreement', 'parking_pass', 'attendance_policies'
   ) then
     raise exception 'Unknown document type';
   end if;
@@ -1083,6 +1093,7 @@ begin
            when 'licenses_certifications'    then licenses_url
            when 'confidentiality_agreement'  then confidentiality_url
            when 'parking_pass'               then parking_pass_url
+           when 'attendance_policies'        then attendance_policies_url
          end
     into v_current
     from public.onboarding_checklists
@@ -1104,6 +1115,7 @@ begin
          licenses_url         = case when p_item_key = 'licenses_certifications' then null else licenses_url end,
          confidentiality_url  = case when p_item_key = 'confidentiality_agreement' then null else confidentiality_url end,
          parking_pass_url     = case when p_item_key = 'parking_pass' then null else parking_pass_url end,
+         attendance_policies_url = case when p_item_key = 'attendance_policies' then null else attendance_policies_url end,
          background_check = case when p_item_key = 'background_check' then false else background_check end,
          id_check         = case when p_item_key = 'id_check' then false else id_check end,
          profile_picture  = case when p_item_key = 'profile_picture' then false else profile_picture end,
@@ -1112,6 +1124,7 @@ begin
          licenses_certifications = case when p_item_key = 'licenses_certifications' then false else licenses_certifications end,
          confidentiality_agreement = case when p_item_key = 'confidentiality_agreement' then false else confidentiality_agreement end,
          parking_pass     = case when p_item_key = 'parking_pass' then false else parking_pass end,
+         attendance_policies = case when p_item_key = 'attendance_policies' then false else attendance_policies end,
          volunteer_uploads = array(
            select distinct k
              from unnest(coalesce(volunteer_uploads, '{}'::text[])) as t(k)
@@ -1148,7 +1161,8 @@ create policy "Volunteers can delete own onboarding documents"
       'onboarding-tb-tests',
       'onboarding-licenses',
       'onboarding-confidentiality',
-      'onboarding-parking-passes'
+      'onboarding-parking-passes',
+      'onboarding-attendance-policies'
     ])
     and exists (
       select 1

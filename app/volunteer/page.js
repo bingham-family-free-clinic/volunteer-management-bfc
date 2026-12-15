@@ -1890,10 +1890,7 @@ function VolunteerPageInner() {
       if (e.origin !== window.location.origin) return
       if (onboardingFormIframeRef.current?.contentWindow && e.source !== onboardingFormIframeRef.current.contentWindow) return
 
-      const type = e.data.type
-      if (type !== 'parking_pass_pdf' && type !== 'confidentiality_agreement_pdf') return
-
-      const item = ONBOARDING_FORM_DOCS.find(d => `${d.form}_pdf` === type)
+      const item = ONBOARDING_FORM_DOCS.find(d => `${d.form}_pdf` === e.data.type)
       if (!item) return
 
       // A form that posts twice (double click, resubmit) must not upload twice.

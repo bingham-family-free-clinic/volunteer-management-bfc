@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Volunteer & Student Scheduling & Attendance Policies — Bingham Family Free Clinic</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&display=swap');
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --navy:  #02416b;
+      --mid:   #0369a1;
+      --ink:   #1a2433;
+      --body:  #2d3a48;
+      --muted: #5a6a7a;
+      --rule:  #c8d8e8;
+      --bg:    #f9fafb;
+      --white: #ffffff;
+    }
+
+    html { background: var(--bg); }
+
+    body {
+      font-family: 'EB Garamond', 'Georgia', serif;
+      font-size: 11.5pt;
+      line-height: 1.75;
+      color: var(--body);
+      background: var(--bg);
+      padding: 2rem 1rem 4rem;
+    }
+
+    .page {
+      max-width: 720px;
+      margin: 0 auto;
+      background: var(--white);
+      border: 1px solid var(--rule);
+      border-top: 4px solid var(--navy);
+      box-shadow: 0 2px 24px rgba(2,65,107,0.07);
+      padding: 3rem 3.5rem;
+    }
+
+    /* Header */
+    .header {
+      text-align: center;
+      padding-bottom: 1.75rem;
+      margin-bottom: 1.75rem;
+      border-bottom: 1.5px solid var(--rule);
+    }
+    .clinic-name {
+      font-family: 'Libre Baskerville', serif;
+      font-size: 10pt;
+      font-weight: 700;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--navy);
+      margin-bottom: 0.5rem;
+    }
+    .doc-title {
+      font-family: 'Libre Baskerville', serif;
+      font-size: 17pt;
+      font-weight: 700;
+      color: var(--ink);
+      line-height: 1.25;
+      margin-bottom: 0.25rem;
+    }
+    .doc-subtitle {
+      font-size: 10pt;
+      color: var(--muted);
+      letter-spacing: 0.06em;
+      font-style: italic;
+    }
+
+    /* Sections */
+    section { margin-bottom: 1.6rem; }
+    .section-title {
+      font-family: 'Libre Baskerville', serif;
+      font-size: 9pt;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--navy);
+      border-bottom: 1px solid var(--rule);
+      padding-bottom: 0.3rem;
+      margin-bottom: 0.75rem;
+    }
+    p { margin-bottom: 0.6rem; }
+    p:last-child { margin-bottom: 0; }
+    strong { color: var(--ink); font-weight: 600; }
+
+    /* Lists */
+    ul, ol { padding-left: 1.5rem; margin: 0.4rem 0 0.4rem 0.5rem; }
+    ul { list-style: none; }
+    ul li { position: relative; padding-left: 1.1rem; margin-bottom: 0.3rem; }
+    ul li::before { content: '—'; position: absolute; left: 0; color: var(--mid); font-weight: 600; }
+    ol { list-style: none; counter-reset: item; }
+    ol li { counter-increment: item; position: relative; padding-left: 1.75rem; margin-bottom: 0.35rem; }
+    ol li::before {
+      content: counter(item) '.';
+      position: absolute; left: 0;
+      color: var(--navy); font-weight: 700;
+      font-family: 'Libre Baskerville', serif; font-size: 10pt;
+    }
+
+    /* Table */
+    .table-wrap { overflow-x: auto; margin: 0.75rem 0 0.9rem; }
+    table.chart {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 10.5pt;
+      line-height: 1.5;
+    }
+    table.chart th {
+      font-family: 'Libre Baskerville', serif;
+      font-size: 8.5pt;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--navy);
+      background: #f0f6fb;
+      text-align: left;
+      padding: 0.55rem 0.8rem;
+      border: 1px solid var(--rule);
+    }
+    table.chart td {
+      padding: 0.45rem 0.8rem;
+      border: 1px solid var(--rule);
+      color: var(--body);
+    }
+
+    /* Signature block */
+    .signature-section {
+      margin-top: 2rem;
+      padding: 1.5rem 1.75rem;
+      background: #f0f6fb;
+      border: 1px solid var(--rule);
+      border-left: 3px solid var(--navy);
+      border-radius: 2px;
+    }
+    .sig-title {
+      font-family: 'Libre Baskerville', serif;
+      font-size: 9pt;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--navy);
+      font-weight: 700;
+      margin-bottom: 1rem;
+    }
+    .sig-body {
+      font-size: 10.5pt;
+      color: var(--body);
+      margin-bottom: 1.25rem;
+      font-style: italic;
+    }
+    .sig-field { margin-bottom: 1.1rem; }
+    .sig-label {
+      display: block;
+      font-size: 8.5pt;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: 0.3rem;
+      font-family: 'Libre Baskerville', serif;
+    }
+    .sig-line {
+      display: block;
+      width: 100%;
+      border: none;
+      border-bottom: 1.5px solid var(--ink);
+      background: transparent;
+      font-family: 'EB Garamond', serif;
+      font-size: 12pt;
+      color: var(--ink);
+      padding: 0.25rem 0.1rem;
+      outline: none;
+    }
+    .sig-line:focus { border-bottom-color: var(--mid); }
+    .sig-line[readonly] { color: var(--muted); border-bottom-style: dashed; cursor: default; }
+    .sig-row { display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem; }
+
+    /* Submit row — hidden when capturing for PDF */
+    .no-print { }
+    body.capturing .no-print { display: none !important; }
+    body.capturing .sig-line  { border-bottom-color: var(--ink) !important; }
+
+    .submit-row {
+      display: flex;
+      justify-content: flex-end;
+      align-items: center;
+      gap: 1rem;
+      margin-top: 1.5rem;
+    }
+    .submit-status {
+      font-size: 9.5pt;
+      color: var(--muted);
+      font-style: italic;
+    }
+    .submit-status.error   { color: #b91c1c; font-style: normal; font-weight: 600; }
+    .submit-status.success { color: #15803d; font-style: normal; font-weight: 600; }
+
+    .submit-btn {
+      font-family: 'Libre Baskerville', serif;
+      font-size: 10pt;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--white);
+      background: var(--navy);
+      border: none;
+      border-radius: 4px;
+      padding: 0.65rem 1.75rem;
+      cursor: pointer;
+      transition: background 0.15s, opacity 0.15s;
+    }
+    .submit-btn:hover    { background: var(--mid); }
+    .submit-btn:disabled { opacity: 0.5; cursor: not-allowed; background: var(--navy); }
+
+    /* Footer */
+    .footer {
+      margin-top: 2rem;
+      padding-top: 1.25rem;
+      border-top: 1px solid var(--rule);
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+    .footer-address { font-size: 9pt; color: var(--muted); line-height: 1.6; }
+    .footer-address strong {
+      display: block;
+      color: var(--navy);
+      font-family: 'Libre Baskerville', serif;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      font-size: 8.5pt;
+      text-transform: uppercase;
+    }
+    .footer-address a { color: var(--mid); text-decoration: none; }
+
+    @media (max-width: 560px) {
+      .page { padding: 2rem 1.5rem; }
+      .sig-row { grid-template-columns: 1fr; gap: 0; }
+    }
+
+    @media print {
+      body { background: white; padding: 0; }
+      .page { box-shadow: none; border: none; border-top: none; padding: 1.5rem 2rem; }
+      .no-print { display: none !important; }
+    }
+  </style>
+</head>
+<body>
+<div class="page" id="policy-page">
+
+  <!-- Header -->
+  <div class="header">
+    <div class="clinic-name">Bingham Family Free Clinic</div>
+    <div class="doc-title">Volunteer &amp; Student<br>Scheduling &amp; Attendance Policies</div>
+    <div class="doc-subtitle">Required for all volunteers, students, interns, and trainees</div>
+  </div>
+
+  <!-- 1. Purpose -->
+  <section>
+    <div class="section-title">Purpose</div>
+    <p>The Bingham Family Clinic relies on the dedication of dependable volunteers who consistently attend their scheduled shifts.</p>
+    <p>This consistent volunteer attendance is essential to maintaining clinic operations, supporting medical providers, and ensuring patients receive timely, appropriate care.</p>
+    <p>This policy establishes expectations for attendance, punctuality, communication, scheduling, and accountability for all active volunteers.</p>
+  </section>
+
+  <!-- 2. Commitment -->
+  <section>
+    <div class="section-title">Volunteer Commitment and Minimum Service Requirements</div>
+    <p>Volunteers are expected to commit to a minimum of <strong>four months (one semester)</strong> of service with Bingham Family Clinic. During this commitment period, volunteers must complete a minimum of <strong>one 4-hour shift per week</strong> (apart from remote volunteers).</p>
+    <p>Volunteers may fulfill this weekly requirement through one of the following options:</p>
+    <ol>
+      <li><strong>Regular Scheduled Shift:</strong> Attend one recurring weekly shift arranged and approved through the HR team.</li>
+      <li><strong>Substitution Request:</strong> Pick up and complete at least one available Shift substitution request per week if substitution requests are avalible. Substitution shifts are posted in the volunteer portal under the "Request Substitution" section and should be claimed as early as possible to help ensure adequate clinic coverage.</li>
+    </ol>
+    <p>Volunteers are responsible for meeting their weekly service commitment and communicating with the HR team through the BFC portal regarding any scheduling difficulties keeping this commitment.</p>
+  </section>
+
+  <!-- 3. Attendance Expectations -->
+  <section>
+    <div class="section-title">Attendance Expectations</div>
+    <p>All active volunteers are expected to:</p>
+    <ul>
+      <li><strong>Maintain Weekly Attendance:</strong> Attend a minimum of one 4-hour shift per week, either through a regularly scheduled shift or an approved Substitute shift.</li>
+      <li><strong>Arrive on Time:</strong> Arrive at least 10 minutes before the scheduled shift start time prepared to begin assigned responsibilities.</li>
+      <li><strong>Complete Scheduled Shifts:</strong> Remain for the entire duration of their scheduled shift unless prior arrangements have been made with both the HR team and Clinical Supervisor for that shift. Any request for accommodations must be communicated through the BFC volunteer portal to the HR team.</li>
+      <li><strong>Two-Week Notice Requirement:</strong> Volunteers must provide at least two weeks' advance notice for planned absences (Substitution requests), recurring schedule changes, changes in availability, or ending their volunteer service. All notices must be communicated through the BFC volunteer portal to the HR team.</li>
+      <li>For unexpected emergencies or illness, volunteers should submit a Substitution request as soon as possible rather than waiting for the two-week notice period.</li>
+      <li><strong>Commit to Reliable Scheduling:</strong> Volunteers should only accept recurring shifts or Substitute shifts that they reasonably expect to be able to fulfill consistently.</li>
+    </ul>
+  </section>
+
+  <!-- 4. Approved Absences -->
+  <section>
+    <div class="section-title">Approved Absences (Substitution Requests) and Minimum Attendance Requirements</div>
+    <p>Bingham Family Clinic recognizes that volunteers have varying levels of weekly service commitments. To ensure fairness across all scheduling levels, attendance requirements will be calculated based on the total number of shifts assigned to each volunteer during the two-month review period.</p>
+    <ul>
+      <li>Volunteers are expected to maintain a minimum attendance rate of <strong>75% of their scheduled shifts</strong> during each review period.</li>
+      <li>Volunteers may miss up to 25% of their scheduled shifts; provided planned absences are requested in advance and approved by HR.</li>
+      <li>All planned absences must be submitted as a Substitution request through the BFC volunteer portal at least two weeks in advance.</li>
+      <li>Repeated absences or frequent requests for time off above the 25% attendance threshold may result in a review of the volunteer's recurring schedule or continued participation.</li>
+    </ul>
+    <p style="margin-top:0.6rem;">Attendance by number of shifts chart:</p>
+    <div class="table-wrap">
+      <table class="chart">
+        <thead>
+          <tr>
+            <th>Weekly shifts</th>
+            <th>Total shifts</th>
+            <th>Must attend</th>
+            <th>Maximum absences</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td>1 shift/week</td><td>8</td><td>6</td><td>2</td></tr>
+          <tr><td>2 shifts/week</td><td>16</td><td>12</td><td>4</td></tr>
+          <tr><td>3 shifts/week</td><td>24</td><td>18</td><td>6</td></tr>
+          <tr><td>4 shifts/week</td><td>32</td><td>24</td><td>8</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>Unexpected Absences:</strong> Illness, emergencies, and other unavoidable circumstances will be evaluated individually. Volunteers must both request a substitute and notify HR through the portal as soon as possible when they are unexpectedly unable to attend a scheduled shift.</p>
+    <p><strong>Attendance Accountability:</strong> Volunteers who fall below the 75% attendance requirement will be contacted by HR to discuss their attendance and determine appropriate next steps, which may include a written warning, schedule adjustment, or removal from the active schedule.</p>
+  </section>
+
+  <!-- 5. Punctuality -->
+  <section>
+    <div class="section-title">Punctuality and Tardiness</div>
+    <p>Volunteers are expected to arrive on time for their scheduled shifts and be prepared to begin assigned responsibilities at the scheduled start time.</p>
+    <p><strong>Tardiness Guidelines:</strong></p>
+    <ul>
+      <li>Arriving after the shifts scheduled start time is considered tardiness.</li>
+      <li>Arriving 60 minutes or more after the scheduled start time will generally be considered an absence unless prior arrangements have been approved by the Volunteer Coordinator.</li>
+    </ul>
+    <p style="margin-top:0.6rem;"><strong>Tardiness Accountability:</strong></p>
+    <p>Reoccurring Tardiness will result in a formal written warning and review of scheduling commitment. Continued tardiness may result in removal from the recurring schedule.</p>
+    <p>Volunteers who anticipate being late must notify the Clinical Supervisor as soon as possible through the BFC volunteer portal.</p>
+    <p>Repeated tardiness will be reviewed during the two-month attendance review period.</p>
+  </section>
+
+  <!-- 6. No-Call / No-Show -->
+  <section>
+    <div class="section-title">No-Call / No-Show</div>
+    <p>A no-call/no-show occurs when a volunteer fails to attend a scheduled shift without notifying the clinic.</p>
+    <p>No-call/no-shows create significant difficulties for clinic operations, place additional responsibilities on other volunteers and staff, and may negatively affect patient care.</p>
+    <p>The following steps will generally be taken:</p>
+    <ol>
+      <li><strong>First Occurrence:</strong> The HR team will contact the volunteer to check in, discuss the missed shift, and review attendance expectations. A verbal warning may be issued.</li>
+      <li><strong>Second Occurrence:</strong> The HR team will have a formal follow-up conversation with the volunteer to review attendance expectations and determine whether the volunteer can maintain their current scheduling commitment. A written warning may be issued.</li>
+      <li><strong>Repeated Occurrences:</strong> Continued no-call/no-shows may result in temporary removal from the active schedule or dismissal from the volunteer program.</li>
+    </ol>
+    <p>Extenuating circumstances will be considered on an individual basis.</p>
+  </section>
+
+  <!-- 7. Scheduling and Shift Changes -->
+  <section>
+    <div class="section-title">Scheduling and Shift Changes</div>
+    <ul>
+      <li>Volunteers are responsible for reviewing and confirming their assigned schedules.</li>
+      <li>When the clinic requests updated availability for an upcoming semester or scheduling period, all active volunteers are expected to complete the requested "Semester Schedule Confirmation" by the stated deadline.</li>
+      <li>Volunteers who need to change their regular shift must submit a request to HR through the HR portal. We ask that schedule changes are requested by a 2-week notice.</li>
+      <li>Shift changes and coverage arrangements must be approved by the HR team.</li>
+      <li>Volunteers should not independently arrange shift substitutions without clinic approval.</li>
+    </ul>
+  </section>
+
+  <!-- 8. Maintaining Active Status -->
+  <section>
+    <div class="section-title">Maintaining Active Volunteer Status</div>
+    <p>Bingham Family Clinic understands that volunteer availability may change due to school, employment, family responsibilities, and other commitments.</p>
+    <p>Volunteers who can no longer maintain their scheduled shifts should communicate with the HR team rather than repeatedly missing shifts.</p>
+    <p>Depending on attendance history, communication, and clinic staffing needs, the HR team may:</p>
+    <ul>
+      <li>Adjust the volunteer's regular schedule.</li>
+      <li>Approve a temporary leave of absence.</li>
+      <li>Place the volunteer on an inactive status.</li>
+      <li>Remove the volunteer from the schedule.</li>
+    </ul>
+    <p style="margin-top:0.6rem;">Volunteers who wish to return after an extended absence may need to coordinate with the HR team through email regarding current openings, training, and scheduling needs.</p>
+  </section>
+
+  <!-- 9. Policy Administration -->
+  <section>
+    <div class="section-title">Policy Administration</div>
+    <p>The HR team is responsible for monitoring attendance, maintaining volunteer schedules, documenting attendance concerns, and addressing repeated scheduling issues.</p>
+    <p>Attendance concerns will be handled consistently, respectfully, and with consideration for individual circumstances and the operational needs of the clinic.</p>
+  </section>
+
+  <!-- 10. Acknowledgment -->
+  <section>
+    <div class="section-title">Acknowledgment</div>
+    <p>I acknowledge that I have read and understand the Bingham Family Clinic Volunteer Attendance &amp; Scheduling Policy. I understand the importance of communicating absences, arriving on time, and maintaining the shifts I have agreed to volunteer.</p>
+    <p>I understand that repeated attendance concerns may affect my ability to remain on the active volunteer schedule.</p>
+  </section>
+
+  <!-- Signature Block -->
+  <div class="signature-section">
+    <div class="sig-title">Signature</div>
+
+    <div class="sig-field">
+      <label class="sig-label" for="volunteer-name">Volunteer Name</label>
+      <input class="sig-line" type="text" id="volunteer-name" name="volunteer_name"
+             placeholder="Full legal name" autocomplete="name" />
+    </div>
+
+    <div class="sig-row">
+      <div class="sig-field">
+        <label class="sig-label" for="volunteer-signature">Volunteer Signature</label>
+        <input class="sig-line" type="text" id="volunteer-signature" name="volunteer_signature"
+               placeholder="Type your full name to sign" autocomplete="off" />
+      </div>
+      <div class="sig-field">
+        <label class="sig-label" for="date-signed">Date</label>
+        <input class="sig-line" type="date" id="date-signed" name="date_signed" />
+      </div>
+    </div>
+
+    <!-- Submit -->
+    <div class="submit-row no-print">
+      <span class="submit-status" id="submit-status"></span>
+      <button class="submit-btn" id="submit-btn" onclick="handleSubmit()">Submit</button>
+    </div>
+  </div>
+
+  <!-- Footer -->
+  <div class="footer">
+    <div class="footer-address">
+      <strong>Bingham Family Free Clinic</strong>
+      987 S Geneva Road, Suite 142<br>
+      801.854.5168<br>
+      <a href="mailto:credential@binghamfamilyclinic.org">credential@binghamfamilyclinic.org</a>
+    </div>
+  </div>
+
+</div>
+
+<script>
+  // ── Pre-fill date (name intentionally not pre-filled) ─────────────────────
+  (function prefill() {
+    const p    = new URLSearchParams(window.location.search)
+    const date = p.get('date') || new Date().toISOString().slice(0, 10)
+    if (date) document.getElementById('date-signed').value = date
+  })()
+
+  // ── Helpers ───────────────────────────────────────────────────────────────
+  function setStatus(msg, type) {
+    const el = document.getElementById('submit-status')
+    el.textContent = msg
+    el.className   = 'submit-status' + (type ? ' ' + type : '')
+  }
+
+  function validate() {
+    return document.getElementById('volunteer-name').value.trim() !== ''
+        && document.getElementById('volunteer-signature').value.trim() !== ''
+        && document.getElementById('date-signed').value !== ''
+  }
+
+  // ── Generate PDF → base64 ─────────────────────────────────────────────────
+  async function generatePdfBase64() {
+    const { jsPDF } = window.jspdf
+    const pageEl    = document.getElementById('policy-page')
+
+    document.body.classList.add('capturing')
+    try {
+      const canvas = await html2canvas(pageEl, {
+        scale: 2,
+        useCORS: true,
+        backgroundColor: '#ffffff',
+        logging: false,
+        windowWidth: pageEl.scrollWidth,
+        windowHeight: pageEl.scrollHeight,
+      })
+
+      const pdf  = new jsPDF({ orientation: 'portrait', unit: 'px', format: 'letter' })
+      const pdfW = pdf.internal.pageSize.getWidth()
+      const pdfH = pdf.internal.pageSize.getHeight()
+
+      // Multi-page: slice canvas into letter-height segments
+      const scale      = pdfW / canvas.width
+      const pageHeight = pdfH / scale          // canvas px per page
+      let   yOffset    = 0
+
+      while (yOffset < canvas.height) {
+        if (yOffset > 0) pdf.addPage()
+
+        const sliceHeight = Math.min(pageHeight, canvas.height - yOffset)
+        const sliceCanvas = document.createElement('canvas')
+        sliceCanvas.width  = canvas.width
+        sliceCanvas.height = sliceHeight
+        sliceCanvas.getContext('2d').drawImage(
+          canvas, 0, yOffset, canvas.width, sliceHeight,
+                  0,       0, canvas.width, sliceHeight
+        )
+        const sliceData = sliceCanvas.toDataURL('image/jpeg', 0.93)
+        pdf.addImage(sliceData, 'JPEG', 0, 0, pdfW, sliceHeight * scale)
+        yOffset += pageHeight
+      }
+
+      return pdf.output('datauristring').split(',')[1]
+    } finally {
+      document.body.classList.remove('capturing')
+    }
+  }
+
+  // ── Submit ────────────────────────────────────────────────────────────────
+  async function handleSubmit() {
+    if (!validate()) {
+      setStatus('Volunteer name, signature, and date are required.', 'error')
+      return
+    }
+
+    const btn = document.getElementById('submit-btn')
+    btn.disabled = true
+    setStatus('Generating PDF…')
+
+    try {
+      const base64 = await generatePdfBase64()
+
+      window.parent.postMessage({
+        type:              'attendance_policies_pdf',
+        base64:            base64,
+        volunteer_name:    document.getElementById('volunteer-name').value.trim(),
+        volunteer_signature: document.getElementById('volunteer-signature').value.trim(),
+        date_signed:       document.getElementById('date-signed').value,
+      }, '*')
+
+      setStatus('✓ Submitted — saving to profile…', 'success')
+    } catch (err) {
+      console.error('Attendance policies PDF error:', err)
+      setStatus('PDF generation failed. Please try again.', 'error')
+      btn.disabled = false
+    }
+  }
+
+  // ── Listen for messages back from the parent pipeline ─────────────────────
+  window.addEventListener('message', function(e) {
+    if (!e.data) return
+    if (e.data.type === 'attendance_policies_reset') {
+      document.getElementById('volunteer-name').value      = e.data.name || ''
+      document.getElementById('volunteer-signature').value = ''
+      document.getElementById('date-signed').value         = new Date().toISOString().slice(0, 10)
+      setStatus('')
+      document.getElementById('submit-btn').disabled = false
+    }
+    if (e.data.type === 'attendance_policies_saved') {
+      setStatus('✓ Policies saved to volunteer profile.', 'success')
+    }
+    if (e.data.type === 'attendance_policies_error') {
+      setStatus('Upload failed: ' + (e.data.message || 'unknown error'), 'error')
+      document.getElementById('submit-btn').disabled = false
+    }
+  })
+</script>
+</body>
+</html>
