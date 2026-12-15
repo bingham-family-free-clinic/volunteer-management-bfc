@@ -1,5 +1,5 @@
 import 'server-only'
-import webpush from 'web-push'
+import * as webpush from 'web-push'
 import { createClient } from '@supabase/supabase-js'
 import { allowedToSeeHRMessagesRoles } from '../../../lib/messageUtils'
 
@@ -115,8 +115,11 @@ export async function POST(req) {
         if (Array.isArray(parsed)) raw = parsed
       } catch { /* ignore, validated below */ }
     }
-    groupMemberIds = [...new Set(raw.filter(id => typeof id === 'string' && id && id !== user.id))].sort()
-    if (groupMemberIds.length === 0) {
+    // The stored list is the FULL membership, including the sender — self is
+    // excluded only when delivering below. Otherwise reply-alls would keep
+    // dropping the original sender and the member list would stay incomplete.
+    groupMemberIds = [...new Set([...raw.filter(id => typeof id === 'string' && id), user.id])].sort()
+    if (groupMemberIds.filter(id => id !== user.id).length === 0) {
       return Response.json({ error: 'Select at least one recipient.' }, { status: 400 })
     }
   }
@@ -155,22 +158,20 @@ export async function POST(req) {
     recipientUserIds = (data || []).map(p => p.id)
 
   } else if (recipient_type === 'admin') {
-    // If an admin is replying back to a specific volunteer, notify that
-    // volunteer only — not all admins, which is what was spamming them.
+    // Reply All on an admin thread notifies the Admins audience and, when the
+    // thread started with a volunteer, that original sender too. The stored
+    // recipient type stays 'admin' so replies still read "To: Admins".
+    const { data } = await supabaseAdmin
+      .from('profiles')
+      .select('id')
+      .eq('role', 'admin')
+      .in('default_role', allowedToSeeHRMessagesRoles)
+      .neq('id', user.id)
+    recipientUserIds = (data || []).map(p => p.id)
     if (recipient_volunteer_id && recipient_volunteer_id !== user.id) {
-      recipientUserIds = [recipient_volunteer_id]
-    } else {
-      // Only notify admins whose default_role is allowed to see HR
-      // messages in their inbox — otherwise they'd get a push for a
-      // message they can't actually open.
-      const { data } = await supabaseAdmin
-        .from('profiles')
-        .select('id')
-        .eq('role', 'admin')
-        .in('default_role', allowedToSeeHRMessagesRoles)
-        .neq('id', user.id)
-      recipientUserIds = (data || []).map(p => p.id)
+      recipientUserIds.push(recipient_volunteer_id)
     }
+    recipientUserIds = [...new Set(recipientUserIds)]
 
   } else if (recipient_type === 'affiliation_missionary') {
     const { data } = await supabaseAdmin
@@ -198,7 +199,7 @@ export async function POST(req) {
     recipientUserIds = [...new Set((data || []).map(s => s.volunteer_id))]
 
   } else if (recipient_type === 'group') {
-    recipientUserIds = groupMemberIds
+    recipientUserIds = groupMemberIds.filter(id => id !== user.id)
 
   } else if (
     (recipient_type === 'volunteer' || recipient_type === 'user') &&
@@ -232,7 +233,7 @@ export async function POST(req) {
   const senderName = senderProfile?.full_name?.split(' ')[0] ?? 'Someone'
   const notifPayload = JSON.stringify({
     title: `Message from ${senderName}`,
-    body:  (body?.trim() || '📎 Image').slice(0, 120),
+    body:  (body?.trim() || (image_url ? '📎 Attachment' : '')).slice(0, 120),
     url:   `/volunteer?messageId=${message.id}`,
   })
 
