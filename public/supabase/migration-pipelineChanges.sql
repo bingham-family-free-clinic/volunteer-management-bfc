@@ -27,7 +27,7 @@
 -- 4.  Adds storage policies for the seven volunteer-facing onboarding buckets,
 --     scoped to the applicant's own folder (<application id>/...).
 -- 5.  Retires the "training" pipeline stage.
--- 6.  Adds profiles.trained_roles.
+-- 6.  Drops profiles.trained_roles if it exists.
 -- 7.  Grants admins full access to the five onboarding document buckets.
 -- 8.  Grants admins full access to the two onboarding form document buckets,
 --     and (8b) to the "resumes" bucket, so the Recently Added panel can attach
@@ -665,19 +665,14 @@ begin
 end
 $$;
 
--- ─── 6. Trained roles on profiles ────────────────────────────────────────────
--- Splits "trained roles" out of waitlist.preferred_roles (which now means the
--- roles a volunteer *wants* to work). profiles.trained_roles records the roles
--- a volunteer has actually been trained in.
+-- ─── 6. Remove trained roles column on profiles ──────────────────────────────
+-- The trained/training tracking column is no longer used. Drop it if an
+-- earlier run of this migration already added it.
 --
--- Safe to re-run: the column is only added when missing, and existing rows are
--- back-filled with the default empty array ('{}' = []).
+-- Safe to re-run: drop column if exists is a no-op when already removed.
 
 alter table public.profiles
-  add column if not exists trained_roles text[] not null default '{}';
-
-comment on column public.profiles.trained_roles is
-  'Roles this volunteer has been trained in. Empty array = no trained roles yet.';
+  drop column if exists trained_roles;
 
 -- ─── 7. Admin access to the onboarding document buckets ─────────────────────
 -- The pipeline lists the files inside each stored zip with

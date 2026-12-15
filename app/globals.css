@@ -36,17 +36,6 @@ button:disabled {
 
 .mono { font-family: 'DM Mono', monospace; }
 
-@keyframes fadeSlideDown {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 /* Inbox search bar: grows from the 34px circle trigger into a pill */
 @keyframes inbox-search-expand {
   from { width: 34px; }

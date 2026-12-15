@@ -2,7 +2,6 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { supabase } from '../../lib/supabase'
-import { useConfirm } from '../../lib/ConfirmDialog'
 import { SHIFTS, ROLES, getRoleCapacity, SCHOOLS, MAJORS, ACTION_LABELS, ACTION_COLORS, AFFILIATION_LABELS, MAX_FILE_SIZE } from '../../lib/constants'
 import { getMountainNow, getMountainLabel, asUTC, formatMountain, formatDateMountain, formatDateTime, toMountainInputValue, fromMountainInputValue } from '../../lib/timeUtils'
 import { getInboxMessages, parseGroupMemberIds, countUnreadThreads } from '../../lib/messageUtils'
@@ -664,7 +663,6 @@ function AdminSidebar({ open, onClose, navItems, activeTab, onSelectTab, onSwitc
 
 // ── Main Page ─────────────────────────────────────────────────────────────────
 export default function AdminPage() {
-  const confirmAction = useConfirm()
   const [profile, setProfile] = useState(null)
   const profileRef = useRef(null)
   profileRef.current = profile
@@ -695,7 +693,6 @@ export default function AdminPage() {
   const [scheduleShift, setScheduleShift]           = useState('10-2')
   const [addingRole, setAddingRole]                 = useState(null)
   const [addVolId, setAddVolId]                     = useState('')
-  const scheduleCardRefs = useRef({})
   const [addingEntry, setAddingEntry]               = useState(false)
   const [addStartDate, setAddStartDate]             = useState('')
   const [addEndDate, setAddEndDate]                 = useState('')
@@ -705,16 +702,6 @@ export default function AdminPage() {
   const [editingEntryId, setEditingEntryId]         = useState(null)
   const [scheduleDate, setScheduleDate]             = useState('')
   const [dateCoverShifts, setDateCoverShifts]       = useState([])
-  const [trainingMenuOpenId, setTrainingMenuOpenId] = useState(null)
-  const trainingMenuRef = useRef(null)
-  useEffect(() => {
-    if (!trainingMenuOpenId) return
-    const onDown = (e) => {
-      if (trainingMenuRef.current && !trainingMenuRef.current.contains(e.target)) setTrainingMenuOpenId(null)
-    }
-    document.addEventListener('mousedown', onDown)
-    return () => document.removeEventListener('mousedown', onDown)
-  }, [trainingMenuOpenId])
 
   // ── Volunteer tab state ─────────────────────────────────────────────────────
   const [selectedVolunteer, setSelectedVolunteer]       = useState(null)
@@ -1190,11 +1177,11 @@ export default function AdminPage() {
 
   async function loadSchedule() {
     const { data } = await supabase
-       .from('schedule')
-       .select('id,volunteer_id,day_of_week,shift_time,role,start_date,end_date,week_pattern,notes,profiles(id,full_name,trained_roles)')
-       .order('role')
-     setSchedule(data || [])
-   }
+      .from('schedule')
+      .select('id,volunteer_id,day_of_week,shift_time,role,start_date,end_date,week_pattern,notes,profiles(id,full_name)')
+      .order('role')
+    setSchedule(data || [])
+  }
 
   async function loadCoverRequests() {
     // Fetch pending cover requests first, then reviewed ones to fill remaining slots
@@ -2148,7 +2135,7 @@ export default function AdminPage() {
         notes: addNotes || null,
       })
       .select(
-        'id, volunteer_id, day_of_week, shift_time, role, start_date, end_date, week_pattern, notes, profiles(id, full_name, trained_roles)'
+        'id, volunteer_id, day_of_week, shift_time, role, start_date, end_date, week_pattern, notes, profiles(id, full_name)'
       )
       .single();
 
@@ -2671,45 +2658,26 @@ export default function AdminPage() {
                   const entries = getEntries(scheduleDay, scheduleShift, role)
                   const isOpen = addingRole === role
                   return (
-                    <div key={role} ref={el => { if (el) scheduleCardRefs.current[role] = el }} style={{ ...card, padding: '1rem 1.25rem', transition: 'all 0.25s ease' }}>
+                    <div key={role} style={{ ...card, padding: '1rem 1.25rem' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: entries.length > 0 || isOpen ? '0.75rem' : 0 }}>
                         <span style={{ fontWeight: 600, fontSize: '0.9rem' }}>{role}{getRoleCapacity(scheduleDay, scheduleShift, role) ? ` — ${getRoleCapacity(scheduleDay, scheduleShift, role)}` : ''}</span>
-                        <button onClick={() => {
-                          if (isOpen) {
-                            cancelEntryForm()
-                          } else {
-                            setEditingEntryId(null)
-                            resetEntryFormFields()
-                            setAddingRole(role)
-                            setTimeout(() => {
-                              const el = scheduleCardRefs.current[role]
-                              if (el) {
-                                const rect = el.getBoundingClientRect()
-                                const viewportHeight = window.innerHeight
-                                if (rect.bottom > viewportHeight) {
-                                  const targetTop = window.scrollY + rect.bottom - viewportHeight
-                                  window.scrollTo({ top: targetTop, behavior: 'smooth' })
-                                }
-                              }
-                            }, 50)
-                          }
-                        }} style={{ padding: '0.3rem 0.75rem', borderRadius: '6px', fontSize: '0.8rem', fontWeight: 500, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: isOpen ? 'var(--surface)' : 'rgba(2,65,107,0.12)', color: isOpen ? 'var(--muted)' : 'var(--accent)', border: `1px solid ${isOpen ? 'var(--border)' : 'var(--accent)'}`, transition: 'all 0.2s ease' }}>{isOpen ? 'Cancel' : 'Edit'}</button>
+                        <button onClick={() => { if (isOpen) cancelEntryForm(); else { setEditingEntryId(null); resetEntryFormFields(); setAddingRole(role) } }} style={{ padding: '0.3rem 0.75rem', borderRadius: '6px', fontSize: '0.8rem', fontWeight: 500, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: isOpen ? 'var(--surface)' : 'rgba(2,65,107,0.12)', color: isOpen ? 'var(--muted)' : 'var(--accent)', border: `1px solid ${isOpen ? 'var(--border)' : 'var(--accent)'}` }}>{isOpen ? 'Cancel' : '+ Assign'}</button>
                       </div>
-                      {entries.length > 0 && !isOpen && (
+                      {entries.length > 0 && (
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginBottom: isOpen ? '0.75rem' : 0 }}>
                           {entries.map(entry => {
                             const approvedCallout = callouts.find(c => c.volunteer_id === entry.volunteer_id && c.callout_date === scheduleDate && c.shift_time === scheduleShift && c.status === 'approved')
                             const coverShift = approvedCallout && dateCoverShifts.find(s => s.volunteer_id === approvedCallout.covered_by)
                             const coverName = coverShift ? coverShift.profiles?.full_name : null
-                            const trainedRolesCollapsed = entry.profiles?.trained_roles || []
-                            const inTrainingCollapsed = !trainedRolesCollapsed.includes(entry.role)
                             return (
                               <div key={entry.id} style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.3rem 0.6rem 0.3rem 0.75rem', borderRadius: '100px', fontSize: '0.85rem', background: approvedCallout ? 'rgba(96,165,250,0.08)' : (inTrainingCollapsed ? 'rgba(239,68,68,0.12)' : 'rgba(2,65,107,0.08)'), border: `1px solid ${editingEntryId === entry.id ? 'var(--accent)' : approvedCallout ? 'rgba(96,165,250,0.4)' : (inTrainingCollapsed ? 'rgba(239,68,68,0.5)' : 'rgba(2,65,107,0.35)')}`, boxShadow: editingEntryId === entry.id ? '0 0 0 2px rgba(2,65,107,0.25)' : 'none', color: approvedCallout ? 'var(--warn)' : (inTrainingCollapsed ? '#ef4444' : 'var(--text)') }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.3rem 0.6rem 0.3rem 0.75rem', borderRadius: '100px', fontSize: '0.85rem', background: approvedCallout ? 'rgba(96,165,250,0.08)' : 'rgba(2,65,107,0.08)', border: `1px solid ${editingEntryId === entry.id ? 'var(--accent)' : approvedCallout ? 'rgba(96,165,250,0.4)' : 'rgba(2,65,107,0.35)'}`, boxShadow: editingEntryId === entry.id ? '0 0 0 2px rgba(2,65,107,0.25)' : 'none', color: approvedCallout ? 'var(--warn)' : 'var(--text)' }}>
                                   {approvedCallout && <span style={{ fontSize: '0.7rem' }}>Substitution request</span>}
-                                  <span style={{ textDecoration: approvedCallout ? 'line-through' : 'none', opacity: approvedCallout ? 0.6 : 1 }}>{entry.profiles?.full_name}</span>
-                                  {entry.notes && <span style={{ fontSize: '0.65rem', color: 'var(--muted)', fontStyle: 'italic' }}>+ Note</span>}
+                                  <span role="button" tabIndex={0} title="Click to edit" onClick={() => startEditEntry(entry)} onKeyDown={e => { if (e.key === 'Enter') startEditEntry(entry) }} style={{ textDecoration: approvedCallout ? 'line-through' : 'none', opacity: approvedCallout ? 0.6 : 1, cursor: 'pointer' }}>{entry.profiles?.full_name}</span>
+                                  {entry.notes && <span style={{ fontSize: '0.65rem', color: 'var(--muted)', fontStyle: 'italic' }}>({entry.notes})</span>}
+                                  {(entry.start_date || entry.end_date) && <span style={{ fontSize: '0.65rem', color: 'var(--muted)', fontStyle: 'italic' }}>({entry.start_date ?? '...'} → {entry.end_date ?? '...'})</span>}
                                   {entry.week_pattern && entry.week_pattern !== 'every' && <span style={{ ...biweeklyBadge, fontSize: '0.65rem', borderRadius: '4px', padding: '0.1rem 0.35rem' }}>{entry.week_pattern === 'odd' ? '1st&3rd' : '2nd&4th'}</span>}
+                                  <button onClick={() => handleRemoveEntry(entry.id)} style={{ background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: '0.75rem', padding: '0 2px' }}>✕</button>
                                 </div>
                                 {coverName && <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', padding: '0.25rem 0.6rem 0.25rem 0.75rem', borderRadius: '100px', fontSize: '0.82rem', background: 'rgba(96,165,250,0.1)', border: '1px solid rgba(96,165,250,0.35)', color: '#60a5fa', marginLeft: '0.5rem' }}><span style={{ fontSize: '0.7rem' }}>cover</span><span>{coverName}</span></div>}
                               </div>
@@ -2718,209 +2686,20 @@ export default function AdminPage() {
                         </div>
                       )}
                       {isOpen && (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem', animation: 'fadeSlideDown 0.25s ease', transition: 'all 0.25s ease' }}>
-                          {entries.length === 0 ? (
-                            <p style={{ color: 'var(--muted)', fontSize: '0.85rem', fontStyle: 'italic' }}>No one assigned yet.</p>
-                          ) : (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-                              {[...entries].sort((a, b) => {
-                                const getInTraining = (entry) => {
-                                  const trainedRoles = entry.profiles?.trained_roles || []
-                                  return !trainedRoles.includes(entry.role)
-                                }
-                                return (getInTraining(b) ? 1 : 0) - (getInTraining(a) ? 1 : 0)
-                              }).map(entry => {
-                                const approvedCallout = callouts.find(c => c.volunteer_id === entry.volunteer_id && c.callout_date === scheduleDate && c.shift_time === scheduleShift && c.status === 'approved')
-                                const coverShift = approvedCallout && dateCoverShifts.find(s => s.volunteer_id === approvedCallout.covered_by)
-                                const coverName = coverShift ? coverShift.profiles?.full_name : null
-                                const trainedRoles = entry.profiles?.trained_roles || []
-                                const inTraining = !trainedRoles.includes(entry.role)
-                                const photoUrl = volunteerPhotoUrls[entry.volunteer_id] || null
-                                return (
-                                  <div key={entry.id} style={{ width: '100%', padding: '0.9rem 1rem', borderRadius: '10px', border: '1px solid var(--border)', background: 'var(--bg)', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '1rem', flexWrap: 'wrap' }}>
-                                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem', minWidth: 0 }}>
-                                      <VolunteerAvatar
-                                        name={entry.profiles?.full_name}
-                                        photoUrl={photoUrl}
-                                        size={44}
-                                        onClick={() => openVolunteerById(entry.volunteer_id)}
-                                      />
-                                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', minWidth: 0 }}>
-                                        <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.5rem', flexWrap: 'wrap' }}>
-                                          <span style={{ fontWeight: 700, fontSize: '1.05rem' }}>{entry.profiles?.full_name}</span>
-                                          {approvedCallout && <span style={{ fontSize: '0.7rem', color: 'var(--warn)' }}>Substitution request</span>}
-                                        </div>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', color: 'var(--muted)', fontSize: '0.88rem' }}>
-                                          {entry.week_pattern && entry.week_pattern !== 'every' && <span style={{ ...biweeklyBadge, fontSize: '0.65rem', borderRadius: '4px', padding: '0.1rem 0.35rem', color: '#1e3a8a' }}>{entry.week_pattern === 'odd' ? '1st & 3rd' : '2nd & 4th'}</span>}
-                                          <span>{entry.day_of_week ? entry.day_of_week.charAt(0).toUpperCase() + entry.day_of_week.slice(1) : scheduleDay.charAt(0).toUpperCase() + scheduleDay.slice(1)} {entry.shift_time || scheduleShift} Shift</span>
-                                          {entry.notes && <span style={{ fontStyle: 'italic' }}>({entry.notes})</span>}
-                                          {(entry.start_date || entry.end_date) && <span style={{ fontStyle: 'italic' }}>({entry.start_date && entry.end_date ? `Start date: ${entry.start_date}, end date: ${entry.end_date}` : entry.start_date ? `Start date: ${entry.start_date}` : `End date: ${entry.end_date}`})</span>}
-                                        </div>
-                                        {coverName && <div style={{ fontSize: '0.8rem', color: '#60a5fa' }}>Cover: {coverName}</div>}
-                                      </div>
-                                    </div>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                                      <div ref={trainingMenuOpenId === entry.id ? trainingMenuRef : null} style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                                        <button
-                                          type="button"
-                                          aria-haspopup="listbox"
-                                          aria-expanded={trainingMenuOpenId === entry.id}
-                                          onClick={() => setTrainingMenuOpenId(o => o === entry.id ? null : entry.id)}
-                                          style={{
-                                            display: 'inline-flex',
-                                            alignItems: 'center',
-                                            gap: '0.4rem',
-                                            padding: '0.4rem 0.6rem',
-                                            background: inTraining ? 'rgba(239,68,68,0.15)' : '#fff',
-                                            border: inTraining ? '1px solid rgba(239,68,68,0.5)' : '1px solid var(--border)',
-                                            borderRadius: '7px',
-                                            color: inTraining ? '#ef4444' : 'var(--text)',
-                                            fontSize: '0.85rem',
-                                            fontWeight: 500,
-                                            cursor: 'pointer',
-                                            fontFamily: 'DM Sans, sans-serif',
-                                          }}
-                                        >
-                                          <span>{inTraining ? 'Training' : 'Trained'}</span>
-                                          <svg
-                                            width="11"
-                                            height="11"
-                                            viewBox="0 0 16 16"
-                                            fill="currentColor"
-                                            stroke="currentColor"
-                                            strokeWidth="1.6"
-                                            strokeLinejoin="round"
-                                            strokeLinecap="round"
-                                            aria-hidden="true"
-                                            style={{ flexShrink: 0, transform: trainingMenuOpenId === entry.id ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s' }}
-                                          >
-                                            <polygon points="3.5,5.5 12.5,5.5 8,11.5" />
-                                          </svg>
-                                        </button>
-                                        {trainingMenuOpenId === entry.id && (
-                                          <div
-                                            role="listbox"
-                                            style={{
-                                              position: 'absolute',
-                                              top: 'calc(100% + 0.35rem)',
-                                              left: 0,
-                                              zIndex: 60,
-                                              minWidth: '100%',
-                                              background: 'var(--surface)',
-                                              border: '1px solid var(--border)',
-                                              borderRadius: '8px',
-                                              boxShadow: '0 8px 24px rgba(2,65,107,0.12)',
-                                              padding: '0.25rem',
-                                              display: 'flex',
-                                              flexDirection: 'column',
-                                              gap: '0.15rem',
-                                              whiteSpace: 'nowrap',
-                                            }}
-                                          >
-                                            {[
-                                              { value: 'trained', label: 'Trained' },
-                                              { value: 'training', label: 'Training' },
-                                            ].map(opt => {
-                                              const selected = (opt.value === 'training') === inTraining
-                                              return (
-                                                <button
-                                                  key={opt.value}
-                                                  type="button"
-                                                  role="option"
-                                                  aria-selected={selected}
-                                                      onClick={async () => {
-                                                        const val = opt.value
-                                                        try {
-                                                          const current = entry.profiles?.trained_roles || []
-                                                          if (val === 'trained') {
-                                                            if (!current.includes(entry.role)) {
-                                                              const newRoles = [...current, entry.role]
-                                                              const { error } = await supabase.from('profiles').update({ trained_roles: newRoles }).eq('id', entry.volunteer_id)
-                                                              if (error) { showMessage(error.message, 'error'); return }
-                                                              setSchedule(prev => prev.map(s => s.id === entry.id ? { ...s, profiles: { ...s.profiles, trained_roles: newRoles } } : s))
-                                                            }
-                                                          } else {
-                                                            if (current.includes(entry.role)) {
-                                                              const newRoles = current.filter(r => r !== entry.role)
-                                                              const { error } = await supabase.from('profiles').update({ trained_roles: newRoles }).eq('id', entry.volunteer_id)
-                                                              if (error) { showMessage(error.message, 'error'); return }
-                                                              setSchedule(prev => prev.map(s => s.id === entry.id ? { ...s, profiles: { ...s.profiles, trained_roles: newRoles } } : s))
-                                                            }
-                                                          }
-                                                          showMessage('Training status updated', 'success')
-                                                    } catch (err) {
-                                                      showMessage(err.message || 'Failed to update', 'error')
-                                                    }
-                                                    setTrainingMenuOpenId(null)
-                                                  }}
-                                                  style={{
-                                                    padding: '0.3rem 0.5rem',
-                                                    background: selected ? 'rgba(239,68,68,0.08)' : 'transparent',
-                                                    border: 'none',
-                                                    borderRadius: '6px',
-                                                    color: opt.value === 'training' ? '#ef4444' : 'var(--text)',
-                                                    fontSize: '0.85rem',
-                                                    fontWeight: selected ? 700 : 500,
-                                                    cursor: 'pointer',
-                                                    textAlign: 'left',
-                                                    whiteSpace: 'nowrap',
-                                                    fontFamily: 'DM Sans, sans-serif',
-                                                  }}
-                                                >
-                                                  {opt.label}
-                                                </button>
-                                              )
-                                            })}
-                                          </div>
-                                        )}
-                                      </div>
-                                      <button
-                                        onClick={() => startEditEntry(entry)}
-                                        style={{ padding: '0.4rem 0.9rem', borderRadius: '6px', fontSize: '0.85rem', fontWeight: 500, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'rgba(2,65,107,0.12)', color: 'var(--accent)', border: '1px solid var(--accent)' }}
-                                      >
-                                        Edit
-                                      </button>
-                                      <button
-                                        onClick={async () => {
-                                          const ok = await confirmAction({
-                                            label: 'Remove volunteer from shift?',
-                                            confirmText: 'Yes',
-                                            cancelText: 'No',
-                                            danger: true,
-                                          })
-                                          if (!ok) return
-                                          await handleRemoveEntry(entry.id)
-                                        }}
-                                        style={{ padding: '0.4rem 0.9rem', borderRadius: '6px', fontSize: '0.85rem', fontWeight: 500, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: '#ef4444', border: '1px solid rgba(239,68,68,0.4)' }}
-                                      >
-                                        Remove
-                                      </button>
-                                    </div>
-                                  </div>
-                                )
-                              })}
-                            </div>
-                          )}
-                          <div style={{ borderTop: '1px solid var(--border)', paddingTop: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                            {editingEntryId ? (
-                              <div style={{ ...inputStyle, display: 'flex', alignItems: 'center', fontWeight: 600, color: 'var(--accent)', boxSizing: 'border-box' }}>
-                                Editing schedule entry — {scheduleDay.charAt(0).toUpperCase() + scheduleDay.slice(1)} {scheduleShift}
-                              </div>
-                            ) : (
-                              <select value={addVolId} onChange={e => setAddVolId(e.target.value)} style={inputStyle}><option value="">— Select volunteer —</option>{userList.map(v => <option key={v.id} value={v.id}>{v.full_name}</option>)}</select>
-                            )}
-                            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                              {[{ value: 'every', label: 'Every week' }, { value: 'odd', label: '1st & 3rd' }, { value: 'even', label: '2nd & 4th' }].map(opt => (<button key={opt.value} type="button" onClick={() => setAddWeekPattern(opt.value)} style={{ ...pillBtn(addWeekPattern === opt.value, false), fontSize: '0.78rem', padding: '0.3rem 0.75rem' }}>{opt.label}</button>))}
-                            </div>
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
-                              <div><label style={labelStyle}>Start date <span style={{ textTransform: 'none', color: 'var(--muted)', fontSize: '0.72rem' }}>(optional)</span></label><input type="date" value={addStartDate} onChange={e => setAddStartDate(e.target.value)} style={{ ...inputStyle, fontSize: '0.85rem', padding: '0.5rem 0.75rem' }} /></div>
-                              <div><label style={labelStyle}>End date <span style={{ textTransform: 'none', color: 'var(--muted)', fontSize: '0.72rem' }}>(optional)</span></label><input type="date" value={addEndDate} onChange={e => setAddEndDate(e.target.value)} style={{ ...inputStyle, fontSize: '0.85rem', padding: '0.5rem 0.75rem' }} /></div>
-                            </div>
-                            {profile?.default_role === 'Director' && (
-                              <div><label style={labelStyle}>Schedule note <span style={{ textTransform: 'none', color: 'var(--muted)', fontSize: '0.72rem' }}>(optional)</span></label><input type="text" value={addNotes} onChange={e => setAddNotes(e.target.value)} placeholder="e.g. arriving late" style={{ ...inputStyle, fontSize: '0.85rem', padding: '0.5rem 0.75rem' }} /></div>
-                            )}
-                            <button onClick={handleAddEntry} disabled={!addVolId || addingEntry} style={{ padding: '0.75rem 1.25rem', background: 'var(--accent)', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif' }}>{addingEntry ? '...' : (editingEntryId ? 'Save Changes' : 'Assign')}</button>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                          {editingEntryId && <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--accent)' }}>Editing schedule entry — {scheduleDay.charAt(0).toUpperCase() + scheduleDay.slice(1)} {scheduleShift}</div>}
+                          <select value={addVolId} onChange={e => setAddVolId(e.target.value)} style={inputStyle}><option value="">— Select volunteer —</option>{userList.map(v => <option key={v.id} value={v.id}>{v.full_name}</option>)}</select>
+                          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                            {[{ value: 'every', label: 'Every week' }, { value: 'odd', label: '1st & 3rd' }, { value: 'even', label: '2nd & 4th' }].map(opt => (<button key={opt.value} type="button" onClick={() => setAddWeekPattern(opt.value)} style={{ ...pillBtn(addWeekPattern === opt.value, false), fontSize: '0.78rem', padding: '0.3rem 0.75rem' }}>{opt.label}</button>))}
                           </div>
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
+                            <div><label style={labelStyle}>Start date <span style={{ textTransform: 'none', color: 'var(--muted)', fontSize: '0.72rem' }}>(optional)</span></label><input type="date" value={addStartDate} onChange={e => setAddStartDate(e.target.value)} style={{ ...inputStyle, fontSize: '0.85rem', padding: '0.5rem 0.75rem' }} /></div>
+                            <div><label style={labelStyle}>End date <span style={{ textTransform: 'none', color: 'var(--muted)', fontSize: '0.72rem' }}>(optional)</span></label><input type="date" value={addEndDate} onChange={e => setAddEndDate(e.target.value)} style={{ ...inputStyle, fontSize: '0.85rem', padding: '0.5rem 0.75rem' }} /></div>
+                          </div>
+                          {isDirector && (
+                            <div><label style={labelStyle}>Schedule note <span style={{ textTransform: 'none', color: 'var(--muted)', fontSize: '0.72rem' }}>(optional)</span></label><input type="text" value={addNotes} onChange={e => setAddNotes(e.target.value)} placeholder="e.g. arriving late" style={{ ...inputStyle, fontSize: '0.85rem', padding: '0.5rem 0.75rem' }} /></div>
+                          )}
+                          <button onClick={handleAddEntry} disabled={!addVolId || addingEntry} style={{ padding: '0.75rem 1.25rem', background: 'var(--accent)', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif' }}>{addingEntry ? '...' : (editingEntryId ? 'Save changes' : 'Assign')}</button>
                         </div>
                       )}
                     </div>

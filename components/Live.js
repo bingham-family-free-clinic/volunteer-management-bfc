@@ -78,9 +78,7 @@ export function computeExpectedNotClockedIn({ schedule, callouts, activeShifts, 
       const vol   = volunteers.find(v => v.id === id)
       const entry = scheduled.find(s => s.volunteer_id === id)
       if (!vol) return null
-      const trainedRoles = entry?.profiles?.trained_roles || []
-      const inTraining = !trainedRoles.includes(entry?.role)
-      return { ...vol, role: entry?.role || '—', notes: entry?.notes || null, training_status: inTraining ? 'training' : 'trained' }
+      return { ...vol, role: entry?.role || '—', notes: entry?.notes || null }
     })
     .filter(Boolean)
 
@@ -127,18 +125,17 @@ export default function Live({ schedule, callouts, activeShifts, volunteers, onO
                   style={{
                     display: 'flex', justifyContent: 'space-between', alignItems: 'center',
                     padding: '0.5rem 0.75rem',
-                    background: v.training_status === 'training' ? 'rgba(239,68,68,0.12)' : 'rgba(239,68,68,0.06)', borderRadius: '8px',
-                    border: `1px solid ${v.training_status === 'training' ? 'rgba(239,68,68,0.5)' : 'rgba(239,68,68,0.2)'}`, cursor: 'pointer',
+                    background: 'rgba(239,68,68,0.06)', borderRadius: '8px',
+                    border: '1px solid rgba(239,68,68,0.2)', cursor: 'pointer',
                   }}
                   onMouseEnter={e => e.currentTarget.style.borderColor = 'var(--accent)'}
-                  onMouseLeave={e => e.currentTarget.style.borderColor = v.training_status === 'training' ? 'rgba(239,68,68,0.5)' : 'rgba(239,68,68,0.2)'}
+                  onMouseLeave={e => e.currentTarget.style.borderColor = 'rgba(239,68,68,0.2)'}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                     <span style={{ fontWeight: 500, fontSize: '0.9rem' }}>{v.full_name}</span>
                     {v.notes && <span style={{ fontSize: '0.78rem', color: '#60a5fa', fontStyle: 'italic' }}>({v.notes})</span>}
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                    {v.training_status === 'training' && <span style={{ fontSize: '0.72rem', padding: '0.15rem 0.45rem', borderRadius: '100px', background: 'rgba(239,68,68,0.2)', color: '#ef4444', border: '1px solid rgba(239,68,68,0.5)', fontWeight: 600 }}>In Training</span>}
                     <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>{v.role}</span>
                   </div>
                 </div>
@@ -158,9 +155,6 @@ export default function Live({ schedule, callouts, activeShifts, volunteers, onO
             {activeShifts.map(s => {
               const id = s.volunteer_id ?? s.profiles?.id
               const full = volunteers.find(v => v.id === id)
-              const entry = schedule?.find(x => x.volunteer_id === id)
-              const trainedRoles = entry?.profiles?.trained_roles || []
-              const inTraining = !trainedRoles.includes(entry?.role)
               return (
                 <div
                   key={s.id}
@@ -179,7 +173,6 @@ export default function Live({ schedule, callouts, activeShifts, volunteers, onO
                     <span style={{ fontWeight: 500 }}>{s.profiles?.full_name}</span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                    {inTraining && <span style={{ fontSize: '0.72rem', padding: '0.15rem 0.45rem', borderRadius: '100px', background: 'rgba(239,68,68,0.2)', color: '#ef4444', border: '1px solid rgba(239,68,68,0.5)', fontWeight: 600 }}>In Training</span>}
                     <span style={{ color: 'var(--muted)', fontSize: '0.85rem' }}>{full?.role || s.role || ''}{(full?.role || s.role) ? ' · ' : ''}Since {formatMountain(s.clock_in)}</span>
                   </div>
                 </div>
