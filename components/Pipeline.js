@@ -1,8 +1,19 @@
 'use client'
 import JSZip from 'jszip'
 import { useState, useEffect, useRef, useMemo } from 'react'
-import { ROLES, SHIFTS, ROLE_SUGGESTIONS, SCHOOLS, MAJORS, getRoleCapacity } from '../lib/constants'
+import { ROLES, SHIFTS, ROLE_SUGGESTIONS, SCHOOLS, MAJORS, AFFILIATION_OPTIONS, getRoleCapacity, MAX_FILE_SIZE } from '../lib/constants'
 import { formatSlotFull, formatSlotDayLabel, formatSlotTime, TIMEZONE_LABEL } from '../lib/interview-schedule'
+import { useConfirm } from '../lib/ConfirmDialog'
+import {
+  ONBOARDING_DOCS,
+  ONBOARDING_FILE_DOCS,
+  ONBOARDING_FORM_DOC_KEYS,
+  ONBOARDING_FORM_DOCS,
+  ONBOARDING_UPLOAD_DOCS,
+  getRequiredDocKeys,
+  hasSavedOnboardingPrefs,
+} from '../lib/onboardingDocs'
+import { squareImage } from '../lib/imageUtils'
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -27,10 +38,10 @@ function parseSlotKey(key) {
 // ── Application shift-availability helpers ────────────────────────────────
 // The volunteer application form stores each shift as its own boolean
 // column (e.g. shift_mon_10_2, shift_tue_2_6 — abbreviated day + shift with
-// underscores), while the Training-stage SlotPicker/onboard_preferred_slots
+// underscores), while the waitlist's preferred_slots/onboard_preferred_slots
 // use "monday-10-2" style keys (full day name + shift). These helpers
 // translate between the two so an applicant's stated availability can be
-// displayed and used to pre-fill the SlotPicker.
+// displayed and used to pre-fill those slots.
 function shiftColumnKey(day, shift) {
   return `shift_${day.slice(0, 3)}_${shift.replace(/-/g, '_')}`
 }
@@ -61,9 +72,19 @@ function formatReference(name, contact) {
   return name || contact
 }
 
-const STAGES       = ['applied', 'interview', 'onboarding', 'training', 'rejected']
+const STAGES       = ['applied', 'interview', 'onboarding', 'rejected']
 const OFFLOADED_REJECTED_STAGE = 'rejected_offloaded'
-const STAGE_LABELS = { applied: 'Applied', interview: 'Interview', onboarding: 'Onboarding', training: 'Training', rejected: 'Rejected' }
+const STAGE_LABELS = { applied: 'Applied', interview: 'Interview', onboarding: 'Onboarding', rejected: 'Rejected' }
+
+// Onboarding is expected to be finished within four weeks. Applicants still
+// sitting in the onboarding stage after that are flagged as past deadline.
+const ONBOARDING_DEADLINE_DAYS = 28
+function isPastOnboardingDeadline(applicant) {
+  if (applicant?.stage !== 'onboarding' || !applicant.stage_updated_at) return false
+  const entered = new Date(applicant.stage_updated_at).getTime()
+  if (Number.isNaN(entered)) return false
+  return Date.now() - entered >= ONBOARDING_DEADLINE_DAYS * 24 * 60 * 60 * 1000
+}
 
 // ── Blue-only palette ─────────────────────────────────────────────────────────
 const C = {
@@ -75,7 +96,6 @@ const C = {
   warn:     '#0284c7',
   danger:   '#1e40af',
   success:  '#0369a1',
-  training: '#0c4a6e',
 }
 
 const STAGE_COLORS = {
@@ -83,7 +103,6 @@ const STAGE_COLORS = {
   interview:             C.warn,
   onboarding:            C.blue,
   onboarding_missionary: C.primary,
-  training:              C.training,
   rejected:              C.danger,
 }
 
@@ -96,14 +115,6 @@ const TEMPLATE_LABELS = {
   rejected:              'Rejection Notice',
 }
 
-const AFFILIATION_OPTIONS = [
-  { value: 'missionary', label: 'Missionary' },
-  { value: 'student',    label: 'Student'    },
-  { value: 'intern',     label: 'Intern'     },
-  { value: 'volunteer',  label: 'Volunteer'  },
-  { value: 'provider',   label: 'Provider'   },
-]
-
 const PROVIDER_CRED_FIELDS = [
   { key: 'license_exp', label: 'License'            },
   { key: 'bls_exp',     label: 'BLS'                },
@@ -112,24 +123,184 @@ const PROVIDER_CRED_FIELDS = [
   { key: 'tb_exp',      label: 'TB'                 },
 ]
 
-const CHECKLIST_ITEMS = [
-  { key: 'background_check',          label: 'Background Check',          mandatory: true,  bucket: 'onboarding-background-checks', urlKey: 'background_check_url'  },
-  { key: 'id_check',                  label: 'ID',                        mandatory: true,  bucket: 'onboarding-ids',               urlKey: 'id_check_url'          },
-  { key: 'immunization',              label: 'Immunization',              mandatory: true,  bucket: 'onboarding-immunizations',     urlKey: 'immunization_url'      },
-  { key: 'tb_test',                   label: 'TB Test',                   mandatory: true,  bucket: 'onboarding-tb-tests',          urlKey: 'tb_test_url'           },
-  { key: 'licenses_certifications',   label: 'Licenses & Certifications', mandatory: false, bucket: 'onboarding-licenses',           urlKey: 'licenses_url'          },
-  { key: 'confidentiality_agreement', label: 'Confidentiality Agreement', mandatory: false, bucket: 'onboarding-confidentiality',   urlKey: 'confidentiality_url'   },
-  { key: 'parking_pass',              label: 'Parking Pass',              mandatory: false, bucket: 'onboarding-parking-passes',    urlKey: 'parking_pass_url'      },
-]
+// ── Onboarding checklist document storage ────────────────────────────────────
+// Each checklist item still stores ONE path in onboarding_checklists
+// (item.urlKey) pointing at a .zip, which acts as that item's "folder" of
+// files. Who uploaded each file is stamped in the zip entry's comment
+// ('admin' | 'volunteer'). Entries with no stamp (older uploads) fall back to
+// the item's volunteer_uploads flag. A volunteer upload that isn't a zip is
+// treated as a single file.
+const FILE_MIME_TYPES = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }
 
-const FILE_CHECKLIST_ITEMS = CHECKLIST_ITEMS.filter(i => i.bucket && i.urlKey)
-const NON_PATIENT_ROLES = ['Information Systems', 'Communications']
+function mimeForFileName(name) {
+  const ext = String(name).split('.').pop().toLowerCase()
+  return FILE_MIME_TYPES[ext] || 'application/octet-stream'
+}
 
-const DEFAULT_REQUIRED = ['background_check', 'id_check', 'immunization', 'tb_test']
-const NON_PATIENT_ROLES_REQUIRED = ['background_check', 'id_check']
-const MISSIONARY_REQUIRED = ['id_check']
+// "scan.pdf" -> "scan (2).pdf" when a file with that name is already on the item.
+function uniqueFileName(name, taken) {
+  if (!taken.has(name)) return name
+  const dot  = name.lastIndexOf('.')
+  const base = dot > 0 ? name.slice(0, dot) : name
+  const ext  = dot > 0 ? name.slice(dot) : ''
+  let n = 2
+  while (taken.has(`${base} (${n})${ext}`)) n++
+  return `${base} (${n})${ext}`
+}
 
+// supabase-js reports a failed storage download as the literal string "{}"
+// (it JSON-stringifies the Response it never read), which is what showed up as
+// "Couldn't read the uploaded files: {}". Pull the real status/body out of the
+// wrapped response so the UI actually says why it failed.
+async function describeStorageError(e, fallback = 'unknown error') {
+  const res = e && e.originalError
+  if (res && typeof res.status === 'number') {
+    let body = ''
+    try { body = String(await res.text()).trim() } catch {}
+    const status = `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''}`
+    return body ? `${status} — ${body.slice(0, 200)}` : status
+  }
+  return (e && e.message) || fallback
+}
+
+// The bytes stored at `path`. download() only works when the session can
+// SELECT the object, so when that's denied fall back to a signed URL plus a
+// fetch — the same access path handleOffload() already uses for these buckets.
+async function fetchStoredBlob(supabase, bucket, path) {
+  const { data, error } = await supabase.storage.from(bucket).download(path)
+  if (data) return data
+
+  const { data: signed, error: signError } = await supabase.storage.from(bucket).createSignedUrl(path, 300)
+  if (signed?.signedUrl) {
+    const res = await fetch(signed.signedUrl)
+    if (res.ok) return res.blob()
+    throw new Error(`Could not fetch the file (HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''})`)
+  }
+  throw new Error(await describeStorageError(error || signError))
+}
+
+// Lists the files stored at `path`: [{ name, source, data? }]. `data` (a Blob)
+// is only filled in when withData is true — needed when the zip is rebuilt.
+async function readStoredFiles(supabase, bucket, path, volunteerFlagged, withData = false) {
+  const blob = await fetchStoredBlob(supabase, bucket, path)
+  const fallback = volunteerFlagged ? 'volunteer' : 'admin'
+
+  if (!/\.zip$/i.test(path)) {
+    return [{ name: path.split('/').pop() || 'file', source: fallback, data: withData ? blob : undefined }]
+  }
+
+  const zip   = await JSZip.loadAsync(blob)
+  const files = []
+  for (const entry of Object.values(zip.files)) {
+    if (entry.dir) continue
+    files.push({
+      name:   entry.name,
+      source: entry.comment === 'admin' || entry.comment === 'volunteer' ? entry.comment : fallback,
+      data:   withData ? await entry.async('blob') : undefined,
+    })
+  }
+  return files
+}
+
+// Copies the onboarding "Profile Picture" document into the applicant's real
+// avatar slot (avatars bucket + profiles.avatar_url). Newest uploads are
+// appended to the document archive, so the last image is the one to use.
+// Returns the stored avatar path, or null when there is no picture on file.
+async function copyOnboardingProfilePicture(supabase, applicantId, volunteerId) {
+  const doc = ONBOARDING_DOCS.find(d => d.key === 'profile_picture')
+  if (!doc?.bucket || !doc?.urlKey || !volunteerId) return null
+
+  const { data, error } = await supabase
+    .from('onboarding_checklists')
+    .select(doc.urlKey)
+    .eq('applicant_id', applicantId)
+    .maybeSingle()
+  if (error) throw error
+
+  const storedPath = data?.[doc.urlKey]
+  if (!storedPath) return null
+
+  const files  = await readStoredFiles(supabase, doc.bucket, storedPath, false, true)
+  const images = files.filter(f => f.data && /^image\//.test(mimeForFileName(f.name)))
+  if (images.length === 0) return null
+
+  const photo      = images[images.length - 1]
+  const compressed = await squareImage(photo.data)
+  const path       = `${volunteerId}/avatar.jpg`
+  const { error: uploadError } = await supabase.storage
+    .from(AVATAR_BUCKET)
+    .upload(path, compressed, {
+      upsert: true,
+      contentType: 'image/jpeg',
+      cacheControl: '3600',
+    })
+  if (uploadError) throw uploadError
+
+  const { error: dbError } = await supabase
+    .from('profiles')
+    .update({ avatar_url: path })
+    .eq('id', volunteerId)
+  if (dbError) throw dbError
+
+  return path
+}
+
+// Pulls one file out of the stored document (for opening it in a tab).
+async function extractStoredFile(supabase, bucket, path, fileName) {
+  const blob = await fetchStoredBlob(supabase, bucket, path)
+  if (!/\.zip$/i.test(path)) return blob
+  const zip   = await JSZip.loadAsync(blob)
+  const entry = zip.file(fileName)
+  if (!entry) throw new Error('File not found in archive')
+  return entry.async('blob')
+}
+
+// Zips `files` ([{ name, data, source }]) and uploads them to a new path.
+async function writeChecklistZip(supabase, bucket, applicantId, itemKey, files) {
+  const zip = new JSZip()
+  for (const f of files) zip.file(f.name, f.data, { comment: f.source })
+  const zipBlob = await zip.generateAsync({ type: 'blob' })
+  const path    = `${applicantId}/${itemKey}-${Date.now()}.zip`
+  const { error } = await supabase.storage
+    .from(bucket)
+    .upload(path, zipBlob, { contentType: 'application/zip', upsert: true })
+  if (error) throw error
+  return path
+}
+
+// Deletes stored files that a save just replaced or cleared. `paths` are the
+// candidates (the path the database reported it replaced, plus the path this
+// page last read); `keepPath` is the file now referenced and is never deleted.
+// Best-effort: a failure only warns, so cleanup can never undo a save.
+async function removeReplacedFiles(supabase, bucket, label, paths, keepPath) {
+  const stale = [...new Set((paths || []).filter(p => p && p !== keepPath))]
+  if (stale.length === 0) return
+  const { error } = await supabase.storage.from(bucket).remove(stale)
+  if (error) console.warn(`Could not delete old ${label} file:`, error)
+}
 const TOTAL_STEPS = 3
+
+// Storage bucket holding applicant resumes. A resume is a single file for
+// most applications, but the Recently Added panel can attach more than one —
+// those are stored as a zip, with volunteer_applications.resume_url pointing
+// at it, exactly like the other onboarding documents.
+const RESUME_BUCKET = 'resumes'
+
+// Documents bundled into an applicant's OneDrive archive on offload. Excludes
+// the profile picture, which lives in its own bucket and is not an onboarding
+// document.
+const FILE_CHECKLIST_ITEMS = ONBOARDING_FILE_DOCS.filter(i => i.key !== 'profile_picture')
+
+// Bucket holding a volunteer's real (displayed) profile picture.
+const AVATAR_BUCKET = 'avatars'
+
+// Signed avatar URLs keyed by storage path. Reusing the same URL across renders
+// lets the browser serve the image from its cache instead of re-downloading it,
+// and it keeps us from minting a fresh token on every load. Entries are re-signed
+// after AVATAR_URL_TTL_MS so a replaced avatar (same path, new contents) still
+// shows up reasonably soon and the URL never approaches its 1-hour expiry.
+const AVATAR_URL_TTL_MS = 10 * 60 * 1000
+const avatarUrlCache = new Map() // path -> { url, signedAt }
 
 // ─── Preparedness scoring ─────────────────────────────────────────────────────
 // Hard-coded 100-pt "preparedness" score for each of the six scored roles,
@@ -279,6 +450,39 @@ const PREP_ROLES = [
 const STAFFING_ROLES = PREP_ROLES.map(r => r.role)
 const STAFFING_WAITLIST_THRESHOLD = 4
 
+// Every role that can ever need clinic coverage: any role with a capacity
+// above zero on any day/shift. Zero-capacity roles (Mental Health,
+// Young Support) and roles with no capacity configured at all (e.g.
+// Information Systems) can never have an open shift, so they never match.
+const MATCH_ROLES = Object.keys(ROLE_SUGGESTIONS).filter(role =>
+  DAYS.some(day => SHIFTS.some(shift => (getRoleCapacity(day, shift, role) ?? 0) > 0))
+)
+
+// Normalized interests for schedulable roles outside the six scored clinic
+// roles (which getApplicantStaffingRoles already covers).
+const MATCH_ROLE_ALIASES = {
+  'float': 'Float',
+  'clinical supervisor': 'Clinical Supervisor',
+}
+
+// Roles that should never surface as "open shifts" for an applicant
+const OPEN_SHIFT_EXCLUDED_ROLES = new Set(['Clinical Supervisor', 'Float'])
+
+// Canonical schedulable roles the applicant expressed interest in, deduped,
+// in the order listed. Extends getApplicantStaffingRoles (left untouched for
+// preparedness scoring) with the MATCH_ROLES above.
+function getApplicantMatchRoles(applicant) {
+  const roles = getApplicantStaffingRoles(applicant)
+  const seen = new Set(roles)
+  for (const label of prepToList(applicant?.roles_interested).map(normText)) {
+    const role = MATCH_ROLE_ALIASES[label]
+    if (!role || seen.has(role) || !MATCH_ROLES.includes(role)) continue
+    seen.add(role)
+    roles.push(role)
+  }
+  return roles
+}
+
 // Canonical clinic roles (matching PREP_ROLES aliases) the applicant expressed
 // interest in, deduped, in the order listed.
 function getApplicantStaffingRoles(applicant) {
@@ -294,16 +498,16 @@ function getApplicantStaffingRoles(applicant) {
   return roles
 }
 
-// Set of "day-shift-role" keys (role limited to STAFFING_ROLES) that
-// currently have an unfilled clinic slot — mirrors the openings math in
-// ClinicOpenings.jsx / Waitlist.js's computeAvailableSlots.
+// Set of "day-shift-role" keys (role limited to MATCH_ROLES — every role the
+// schedule can need) that currently have an unfilled clinic slot — mirrors
+// the openings math in ClinicOpenings.jsx / Waitlist.js's computeAvailableSlots.
 function computeOpenStaffingSlotSet(scheduleRows) {
   const today = new Date().toISOString().split('T')[0]
   const activeRows = (scheduleRows || []).filter(r => r.end_date == null || r.end_date > today)
   const set = new Set()
   for (const day of DAYS) {
     for (const shift of SHIFTS) {
-      for (const role of STAFFING_ROLES) {
+      for (const role of MATCH_ROLES) {
         const required = getRoleCapacity(day, shift, role)
         if (!required) continue
         const slotRows = activeRows.filter(r =>
@@ -324,9 +528,9 @@ function computeOpenStaffingSlotSet(scheduleRows) {
 // (same convention Waitlist.js/computeAvailableSlots uses for empty prefs).
 function computeWaitlistRoleCounts(waitlistRows) {
   const counts = {}
-  for (const role of STAFFING_ROLES) counts[role] = 0
+  for (const role of MATCH_ROLES) counts[role] = 0
   for (const entry of (waitlistRows || [])) {
-    const roles = (entry.preferred_roles?.length > 0) ? entry.preferred_roles : STAFFING_ROLES
+    const roles = (entry.preferred_roles?.length > 0) ? entry.preferred_roles : MATCH_ROLES
     for (const role of roles) {
       if (counts[role] !== undefined) counts[role] += 1
     }
@@ -337,7 +541,7 @@ function computeWaitlistRoleCounts(waitlistRows) {
 // Returns 'high' | 'moderate' | 'low', or null if the applicant hasn't
 // expressed interest in any of the six scored clinic roles.
 function getStaffingNeedLevel(applicant, openSlotSet, waitlistCounts) {
-  const roles = getApplicantStaffingRoles(applicant)
+  const roles = getApplicantMatchRoles(applicant)
   if (roles.length === 0) return null
 
   const statedSlots = getStatedAvailability(applicant)
@@ -352,6 +556,31 @@ function getStaffingNeedLevel(applicant, openSlotSet, waitlistCounts) {
   if (underStaffedWaitlist) return 'moderate'
 
   return 'low'
+}
+
+// Per-role open day-shift slots matching the applicant's interested role(s)
+// + stated shift(s) — [{ role, labels: ['Mon 10-2', ...] }], one entry per
+// canonical role even when nothing matches. Empty when the applicant listed
+// no recognized clinic roles.
+function getOpenShiftLines(applicant, openSlotSet) {
+  const roles = getApplicantMatchRoles(applicant)
+    .filter(role => !OPEN_SHIFT_EXCLUDED_ROLES.has(role))
+  if (roles.length === 0) return []
+  const statedSlots = getStatedAvailability(applicant)
+  const slots = statedSlots.length > 0 ? statedSlots : ALL_SLOTS
+  return roles.map(role => ({
+    role,
+    labels: slots
+      .filter(s => openSlotSet.has(`${s.day}-${s.shift}-${role}`))
+      .map(s => s.label),
+  }))
+}
+
+// Number of unfilled day-shift-role clinic slots matching the applicant's
+// interested role(s) + stated shift(s). Same flexible-availability convention
+// as getStaffingNeedLevel: no shifts checked = available for all slots.
+function countOpenShiftMatches(applicant, openSlotSet) {
+  return getOpenShiftLines(applicant, openSlotSet).reduce((n, line) => n + line.labels.length, 0)
 }
 
 const STAFFING_NEED_STYLE = {
@@ -1320,10 +1549,10 @@ function AffiliationExtras({ onboardForm, setOnboardForm, labelStyle, inputStyle
   const a = onboardForm.affiliation
   if (a === 'missionary') return (
     <div style={{ padding: '1rem', background: 'var(--bg)', borderRadius: '10px', border: `1px solid ${C.blue}33` }}>
-      <p style={{ ...secLabel, marginBottom: '0.75rem' }}>Mission Service Assignment</p>
+      <p style={{ ...secLabel, marginBottom: '0.75rem' }}>SMA Contact Information</p>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.85rem' }}>
-        <div><label style={labelStyle}>SMA Name</label><input value={onboardForm.sma_name} onChange={e => setOnboardForm(f => ({ ...f, sma_name: e.target.value }))} placeholder="Full name" style={inputStyle} /></div>
-        <div><label style={labelStyle}>SMA Contact</label><input value={onboardForm.sma_contact} onChange={e => setOnboardForm(f => ({ ...f, sma_contact: e.target.value }))} placeholder="Phone or email" style={inputStyle} /></div>
+        <div><label style={labelStyle}>SMA Name <span style={{ color: C.danger }}>*</span></label><input value={onboardForm.sma_name} onChange={e => setOnboardForm(f => ({ ...f, sma_name: e.target.value }))} placeholder="Full name" style={inputStyle} required /></div>
+        <div><label style={labelStyle}>SMA Contact <span style={{ color: C.danger }}>*</span></label><input value={onboardForm.sma_contact} onChange={e => setOnboardForm(f => ({ ...f, sma_contact: e.target.value }))} placeholder="Phone or email" style={inputStyle} required /></div>
       </div>
     </div>
   )
@@ -1377,7 +1606,10 @@ function AffiliationExtras({ onboardForm, setOnboardForm, labelStyle, inputStyle
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
+export default function Pipeline({ supabase, profile, onVolunteerCreated, onOpenVolunteer }) {
+
+  // ── Confirmation modal hook (lib/ConfirmDialog) ─────────────────────────
+  const confirmAction = useConfirm()
 
   // Pipeline state
   const [applicants,      setApplicants]      = useState([])
@@ -1393,13 +1625,8 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
   const [affiliationPick,  setAffiliationPick]  = useState('')      // value chosen in modal
   const [rejectModal,      setRejectModal]      = useState(null)   // { applicant } | null — choose notify-email vs silent reject
 
-  // Training stage — availability & roles-trained-in are collected here
-  // (post-onboarding) instead of during the onboarding wizard. Keyed by
-  // applicant id so edits on one card don't leak into another.
-  const [trainingSaving,       setTrainingSaving]       = useState({}) // { [applicantId]: boolean }
-  const [trainingDrafts,       setTrainingDrafts]       = useState({}) // { [applicantId]: { preferred_slots, preferred_roles } }
+  // Waitlist hand-off (onboarding final step)
   const [movingToWaitlistId,   setMovingToWaitlistId]   = useState(null)
-  const [rejectingTrainingId,  setRejectingTrainingId]  = useState(null)
 
   // templates shape: { interview: { subject, body }, onboarding: { ... }, rejected: { ... } }
   const [templates,        setTemplates]        = useState({})
@@ -1409,15 +1636,11 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
   // local edits per stage before saving
   const [templateDrafts,   setTemplateDrafts]   = useState({})
 
-  // ── Parking pass modal state ───────────────────────────────────────────────
-  const [parkingPassModal,  setParkingPassModal]  = useState(null)
-  const [parkingPassSaving, setParkingPassSaving] = useState(false)
-  const parkingPassIframeRef = useRef(null)
-
-  // ── Confidentiality agreement modal state ─────────────────────────────────
-  const [confidentialityModal,  setConfidentialityModal]  = useState(null)
-  const [confidentialitySaving, setConfidentialitySaving] = useState(false)
-  const confidentialityIframeRef = useRef(null)
+  // ── Onboarding form document modal state (parking pass, confidentiality,
+  //    attendance policies) ──────────────────────────────────────────────────
+  const [formModal,  setFormModal]  = useState(null)   // { itemKey, applicantId, applicantName, isRecent } | null
+  const [formSaving, setFormSaving] = useState(false)
+  const formIframeRef = useRef(null)
 
   // Recently Added state
   const [recentChecklist,    setRecentChecklist]    = useState({})
@@ -1425,7 +1648,11 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
   const [offloadingId,       setOffloadingId]       = useState(null)
   const [expandedId,         setExpandedId]         = useState(null)
   const [recentPhotoUrls,    setRecentPhotoUrls]    = useState({})   // { [applicantId]: signedUrl }
-  const [recentPhotoUploading, setRecentPhotoUploading] = useState(null) // applicantId currently uploading
+  const [failedPhotoIds,     setFailedPhotoIds]     = useState({})   // { [applicantId]: true } — image failed, show initial
+  const [recentFiles,        setRecentFiles]        = useState({})   // { [applicantId]: { [itemKey]: { path, files, loading?, error? } } }
+  const [recentRemovingFile, setRecentRemovingFile] = useState(null) // { applicantId, itemKey, name } | null
+  const [recentResume,       setRecentResume]       = useState({})   // { [applicantId]: { path, files, loading?, error? } }
+  const [recentResumeBusy,   setRecentResumeBusy]   = useState(null) // { applicantId, action: 'upload' | 'remove' | 'clear', name? } | null
 
   // Onboarding form
   const EMPTY_FORM = {
@@ -1439,6 +1666,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
   const [onboardForm,  setOnboardForm]  = useState(EMPTY_FORM)
   const [onboardStep,  setOnboardStep]  = useState(1)
   const [savingStep,   setSavingStep]   = useState(false)
+  const [saveError,    setSaveError]    = useState(null)
 
   // Admin notes — free text captured during onboarding, carried over to the
   // volunteer's profile once created (visible/editable on the Volunteers tab).
@@ -1451,20 +1679,27 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     background_check: false,
     welcome_packet: false,
     parking_pass: false,
+    attendance_policies: false,
     id_check: false,
+    profile_picture: false,
     immunization: false,
     licenses_certifications: false,
     licenses_url: null,
     background_check_url: null,
     id_check_url: null,
+    profile_picture_url: null,
     confidentiality_url: null,
     immunization_url: null,
     tb_test_url: null,
     parking_pass_url: null,
+    attendance_policies_url: null,
+    volunteer_uploads: [],
   }
   const [checklist,       setChecklist]       = useState(EMPTY_CHECKLIST)
   const [savingChecklist, setSavingChecklist] = useState(false)
   const [uploadingKey,    setUploadingKey]    = useState(null)
+  const [checklistFiles, setChecklistFiles] = useState({})     // { [itemKey]: { path, files: [{ name, source }], loading?, error? } }
+  const [removingFile,   setRemovingFile]   = useState(null)   // { itemKey, name } | null
 
   const [toast, setToast] = useState(null)
 
@@ -1478,9 +1713,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
 
   // ── Applicant profile photo state ──────────────────────────────────────────
   const [applicantPhotoUrl,       setApplicantPhotoUrl]       = useState(null)
-  const [uploadingApplicantPhoto, setUploadingApplicantPhoto] = useState(false)
   const [applicantAvatarPath,     setApplicantAvatarPath]     = useState(null)
-  const applicantPhotoInputRef = useRef(null)
 
   useEffect(() => { loadAll(); loadStaffingContext() }, [])
 
@@ -1489,6 +1722,130 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
       loadTemplates()
     }
   }, [activeTab])
+
+  // Lists the files inside each onboarding checklist document so step 3 can show
+  // one line per file. Cached per item and re-read only when the stored path
+  // changes (every upload/remove writes a new path).
+  const checklistPathsKey = ONBOARDING_UPLOAD_DOCS.map(i => checklist[i.urlKey] || '').join('|')
+  useEffect(() => {
+    if (selected?.stage !== 'onboarding') return
+    for (const item of ONBOARDING_UPLOAD_DOCS) {
+      const path   = checklist[item.urlKey] || null
+      const cached = checklistFiles[item.key]
+      if (!path) {
+        if (cached) setChecklistFiles(prev => { const next = { ...prev }; delete next[item.key]; return next })
+        continue
+      }
+      if (cached?.path === path) continue
+
+      const flagged = (checklist.volunteer_uploads || []).includes(item.key)
+      setChecklistFiles(prev => ({ ...prev, [item.key]: { path, files: [], loading: true } }))
+      readStoredFiles(supabase, item.bucket, path, flagged, false)
+        .then(files => setChecklistFiles(prev =>
+          prev[item.key]?.path === path
+            ? { ...prev, [item.key]: { path, files: files.map(({ name, source }) => ({ name, source })) } }
+            : prev))
+        .catch(async e => {
+          console.error(`Could not read ${item.label} files:`, e)
+          const detail = await describeStorageError(e)
+          setChecklistFiles(prev =>
+            prev[item.key]?.path === path
+              ? { ...prev, [item.key]: { path, files: [], error: detail } }
+              : prev)
+        })
+    }
+  }, [selected?.id, selected?.stage, checklistPathsKey])
+
+  // Same one-line-per-file listing for the Recently Added panel, scoped to the
+  // card the admin has expanded. Re-reads when that applicant's stored paths
+  // change (upload, remove, or clear).
+  const recentPathsKey = useMemo(() => {
+    if (!expandedId) return ''
+    const cl = recentChecklist[expandedId] || {}
+    return ONBOARDING_UPLOAD_DOCS.map(i => cl[i.urlKey] || '').join('|')
+  }, [expandedId, recentChecklist])
+  useEffect(() => {
+    if (!expandedId) return
+    const cl = recentChecklist[expandedId] || {}
+    for (const item of ONBOARDING_UPLOAD_DOCS) {
+      const path   = cl[item.urlKey] || null
+      const cached = recentFiles[expandedId]?.[item.key]
+      if (!path) {
+        if (cached) setRecentFiles(prev => {
+          const app = { ...(prev[expandedId] || {}) }
+          delete app[item.key]
+          return { ...prev, [expandedId]: app }
+        })
+        continue
+      }
+      if (cached?.path === path) continue
+
+      const flagged = (cl.volunteer_uploads || []).includes(item.key)
+      setRecentFiles(prev => ({
+        ...prev,
+        [expandedId]: { ...(prev[expandedId] || {}), [item.key]: { path, files: [], loading: true } },
+      }))
+      readStoredFiles(supabase, item.bucket, path, flagged, false)
+        .then(files => setRecentFiles(prev => {
+          const app = prev[expandedId] || {}
+          if (app[item.key]?.path !== path) return prev
+          return {
+            ...prev,
+            [expandedId]: { ...app, [item.key]: { path, files: files.map(({ name, source }) => ({ name, source })) } },
+          }
+        }))
+        .catch(async e => {
+          console.error(`Could not read ${item.label} files:`, e)
+          const detail = await describeStorageError(e)
+          setRecentFiles(prev => {
+            const app = prev[expandedId] || {}
+            if (app[item.key]?.path !== path) return prev
+            return { ...prev, [expandedId]: { ...app, [item.key]: { path, files: [], error: detail } } }
+          })
+        })
+    }
+  }, [expandedId, recentPathsKey, recentChecklist])
+
+  // The resume is stored the same way as the other documents — a zip in the
+  // "resumes" bucket that resume_url points at — so the same read helper
+  // lists it. Older applications still have a single file there (a non-zip
+  // path), which the helper returns as a one-file list.
+  const recentResumePath = expandedId
+    ? (completed.find(a => a.id === expandedId)?.resume_url || null)
+    : null
+  useEffect(() => {
+    if (!expandedId) return
+    const cached = recentResume[expandedId]
+    const path   = recentResumePath
+
+    if (!path) {
+      if (cached) setRecentResume(prev => {
+        const next = { ...prev }
+        delete next[expandedId]
+        return next
+      })
+      return
+    }
+    if (cached?.path === path) return
+
+    setRecentResume(prev => ({ ...prev, [expandedId]: { path, files: [], loading: true } }))
+    // The applicant submitted the resume with the application, so entries with
+    // no uploader comment are volunteer files; files attached by an admin carry
+    // an explicit 'admin' comment (see handleRecentResumeUpload).
+    readStoredFiles(supabase, RESUME_BUCKET, path, true, false)
+      .then(files => setRecentResume(prev => {
+        if (prev[expandedId]?.path !== path) return prev
+        return { ...prev, [expandedId]: { path, files: files.map(({ name, source }) => ({ name, source })) } }
+      }))
+      .catch(async e => {
+        console.error('Could not read resume files:', e)
+        const detail = await describeStorageError(e)
+        setRecentResume(prev => {
+          if (prev[expandedId]?.path !== path) return prev
+          return { ...prev, [expandedId]: { path, files: [], error: detail } }
+        })
+      })
+  }, [expandedId, recentResumePath])
 
   // Lookups for the Applied-stage "Staffing Need" badge — recomputed only
   // when the underlying clinic schedule / waitlist rows change.
@@ -1501,129 +1858,81 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     [staffingWaitlist]
   )
 
-  // ── Parking pass PDF message listener ─────────────────────────────────────
+  // ── Onboarding form document PDF message listener ─────────────────────────
+  // Handles every form document in ONBOARDING_FORM_DOCS (parking pass,
+  // confidentiality agreement, attendance policies). The iframe posts
+  // `<form>_pdf`; we save the PDF to the item's bucket and checklist columns.
   useEffect(() => {
     async function onMessage(e) {
-      if (!e.data || e.data.type !== 'parking_pass_pdf') return
-      if (!parkingPassModal) return
+      if (!e.data || !formModal) return
+      const item = ONBOARDING_FORM_DOCS.find(d => d.key === formModal.itemKey)
+      if (!item) return
+      if (e.data.type !== `${item.form}_pdf`) return
 
-      const { base64, volunteer_name, pass_number, date_issued } = e.data
-      const { applicantId, isRecent } = parkingPassModal
+      const { base64, printed_name, volunteer_name, date_signed, date_issued } = e.data
+      const signer = (printed_name || volunteer_name || '').trim()
+      const signedDate = date_signed || date_issued || ''
+      const { applicantId, isRecent } = formModal
 
-      setParkingPassSaving(true)
+      setFormSaving(true)
       try {
         const byteChars = atob(base64)
         const byteNums  = new Array(byteChars.length)
         for (let i = 0; i < byteChars.length; i++) byteNums[i] = byteChars.charCodeAt(i)
         const blob     = new Blob([new Uint8Array(byteNums)], { type: 'application/pdf' })
-        const filename = `${applicantId}/parking_pass-${Date.now()}.pdf`
+        const filename = `${applicantId}/${item.key}-${Date.now()}.pdf`
 
         const { error: upErr } = await supabase.storage
-          .from('onboarding-parking-passes').upload(filename, blob, { contentType: 'application/pdf', upsert: true })
+          .from(item.bucket).upload(filename, blob, { contentType: 'application/pdf', upsert: true })
 
         if (upErr) {
           msg(upErr.message, 'error')
-          parkingPassIframeRef.current?.contentWindow?.postMessage(
-            { type: 'parking_pass_error', message: upErr.message }, '*'
+          formIframeRef.current?.contentWindow?.postMessage(
+            { type: `${item.form}_error`, message: upErr.message }, '*'
           )
-          setParkingPassSaving(false)
+          setFormSaving(false)
           return
         }
 
         if (isRecent) {
-          const existing = recentChecklist[applicantId] || { ...EMPTY_CHECKLIST }
-          const next     = { ...existing, parking_pass: true, parking_pass_url: filename }
+          const next = {
+            ...(recentChecklist[applicantId] || { ...EMPTY_CHECKLIST }),
+            [item.key]: true,
+            [item.urlKey]: filename,
+          }
           setRecentChecklist(prev => ({ ...prev, [applicantId]: next }))
-          await supabase.from('onboarding_checklists')
-            .upsert({ applicant_id: applicantId, ...next, updated_at: new Date().toISOString() }, { onConflict: 'applicant_id' })
         } else {
-          const next = { ...checklist, parking_pass: true, parking_pass_url: filename }
-          setChecklist(next)
-          await supabase.from('onboarding_checklists')
-            .upsert({ applicant_id: applicantId, ...next, updated_at: new Date().toISOString() }, { onConflict: 'applicant_id' })
+          setChecklist(prev => ({ ...prev, [item.key]: true, [item.urlKey]: filename }))
+        }
+        // The admin filled this out, so it's no longer a volunteer upload.
+        clearVolunteerUploadFlag(applicantId, item.key, isRecent)
+        await saveGeneratedForm(applicantId, item, filename)
+
+        if (item.key === 'parking_pass') {
+          await audit('parking_pass_generated', 'applicant', applicantId, signer,
+            `Issued ${signedDate}`)
+        } else {
+          await audit(`${item.key}_signed`, 'applicant', applicantId, signer,
+            `Signed by ${signer} on ${signedDate}`)
         }
 
-        await audit('parking_pass_generated', 'applicant', applicantId, volunteer_name,
-          `Pass #${pass_number || '—'}, issued ${date_issued}`)
-
-        parkingPassIframeRef.current?.contentWindow?.postMessage({ type: 'parking_pass_saved' }, '*')
-        msg('Parking pass PDF saved')
-        setParkingPassModal(null)
+        formIframeRef.current?.contentWindow?.postMessage(
+          { type: `${item.form}_saved` }, '*'
+        )
+        msg(`${item.label} PDF saved`)
+        setFormModal(null)
       } catch (err) {
         msg(err.message || 'Upload failed', 'error')
-        parkingPassIframeRef.current?.contentWindow?.postMessage(
-          { type: 'parking_pass_error', message: err.message }, '*'
+        formIframeRef.current?.contentWindow?.postMessage(
+          { type: `${item.form}_error`, message: err.message }, '*'
         )
       }
-      setParkingPassSaving(false)
+      setFormSaving(false)
     }
 
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [parkingPassModal, checklist, recentChecklist])
-
-  // ── Confidentiality agreement PDF message listener ────────────────────────
-  useEffect(() => {
-    async function onMessage(e) {
-      if (!e.data || e.data.type !== 'confidentiality_agreement_pdf') return
-      if (!confidentialityModal) return
-
-      const { base64, printed_name, date_signed } = e.data
-      const { applicantId, isRecent } = confidentialityModal
-
-      setConfidentialitySaving(true)
-      try {
-        const byteChars = atob(base64)
-        const byteNums  = new Array(byteChars.length)
-        for (let i = 0; i < byteChars.length; i++) byteNums[i] = byteChars.charCodeAt(i)
-        const blob     = new Blob([new Uint8Array(byteNums)], { type: 'application/pdf' })
-        const filename = `${applicantId}/confidentiality_agreement-${Date.now()}.pdf`
-
-        const { error: upErr } = await supabase.storage
-          .from('onboarding-confidentiality').upload(filename, blob, { contentType: 'application/pdf', upsert: true })
-
-        if (upErr) {
-          msg(upErr.message, 'error')
-          confidentialityIframeRef.current?.contentWindow?.postMessage(
-            { type: 'confidentiality_agreement_error', message: upErr.message }, '*'
-          )
-          setConfidentialitySaving(false)
-          return
-        }
-
-        if (isRecent) {
-          const existing = recentChecklist[applicantId] || { ...EMPTY_CHECKLIST }
-          const next     = { ...existing, confidentiality_agreement: true, confidentiality_url: filename }
-          setRecentChecklist(prev => ({ ...prev, [applicantId]: next }))
-          await supabase.from('onboarding_checklists')
-            .upsert({ applicant_id: applicantId, ...next, updated_at: new Date().toISOString() }, { onConflict: 'applicant_id' })
-        } else {
-          const next = { ...checklist, confidentiality_agreement: true, confidentiality_url: filename }
-          setChecklist(next)
-          await supabase.from('onboarding_checklists')
-            .upsert({ applicant_id: applicantId, ...next, updated_at: new Date().toISOString() }, { onConflict: 'applicant_id' })
-        }
-
-        await audit('confidentiality_agreement_signed', 'applicant', applicantId, printed_name,
-          `Signed by ${printed_name} on ${date_signed}`)
-
-        confidentialityIframeRef.current?.contentWindow?.postMessage(
-          { type: 'confidentiality_agreement_saved' }, '*'
-        )
-        msg('Confidentiality agreement PDF saved')
-        setConfidentialityModal(null)
-      } catch (err) {
-        msg(err.message || 'Upload failed', 'error')
-        confidentialityIframeRef.current?.contentWindow?.postMessage(
-          { type: 'confidentiality_agreement_error', message: err.message }, '*'
-        )
-      }
-      setConfidentialitySaving(false)
-    }
-
-    window.addEventListener('message', onMessage)
-    return () => window.removeEventListener('message', onMessage)
-  }, [confidentialityModal, checklist, recentChecklist])
+  }, [formModal, checklist, recentChecklist])
 
   // ─── Loaders ──────────────────────────────────────────────────────────────
 
@@ -1631,17 +1940,21 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     setLoading(true); setLoadError(null)
     const [appRes, compRes] = await Promise.all([
       supabase.from('volunteer_applications').select('*').in('stage', STAGES).order('created_at', { ascending: false }),
-      // Recently Added shows anyone who has finished onboarding: those currently
-      // in training (just onboarded) as well as those who finished training
-      // (moved to the waitlist, or rejected out of training).
-      supabase.from('volunteer_applications').select('*').in('stage', ['training', 'completed']).order('stage_updated_at', { ascending: false }),
+      // Recently Added shows anyone who has finished onboarding (moved to the
+      // waitlist, or rejected out of onboarding).
+      supabase.from('volunteer_applications').select('*').in('stage', ['completed']).order('stage_updated_at', { ascending: false }),
     ])
     if (appRes.error)  { setLoadError(appRes.error.message); setApplicants([]) }
     else setApplicants(appRes.data || [])
     if (!compRes.error) {
       const completedApps = compRes.data || []
       setCompleted(completedApps)
-      if (completedApps.length > 0) await loadRecentChecklists(completedApps.map(a => a.id))
+      if (completedApps.length > 0) {
+        await Promise.all([
+          loadRecentChecklists(completedApps.map(a => a.id)),
+          loadRecentPhotos(completedApps),
+        ])
+      }
     }
     await loadOffloadedRejected()
     setLoading(false)
@@ -1678,12 +1991,15 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
 
   async function loadCompleted() {
     const { data, error } = await supabase
-      .from('volunteer_applications').select('*').in('stage', ['training', 'completed']).order('stage_updated_at', { ascending: false })
+      .from('volunteer_applications').select('*').in('stage', ['completed']).order('stage_updated_at', { ascending: false })
     if (!error && data) {
       setCompleted(data)
       if (data.length > 0) {
         const ids = data.map(a => a.id)
-        await loadRecentChecklists(ids)
+        await Promise.all([
+          loadRecentChecklists(ids),
+          loadRecentPhotos(data),
+        ])
       }
     }
   }
@@ -1700,20 +2016,69 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
           background_check: row.background_check ?? false,
           welcome_packet:   row.welcome_packet   ?? false,
           parking_pass:     row.parking_pass     ?? false,
+          attendance_policies: row.attendance_policies ?? false,
           id_check:         row.id_check         ?? false,
+          profile_picture:  row.profile_picture   ?? false,
           immunization:     row.immunization     ?? false,
           licenses_certifications: row.licenses_certifications ?? false,
           licenses_url:            row.licenses_url ?? null,
           background_check_url: row.background_check_url ?? null,
           id_check_url:     row.id_check_url     ?? null,
+          profile_picture_url: row.profile_picture_url ?? null,
           confidentiality_url: row.confidentiality_url ?? null,
           immunization_url: row.immunization_url ?? null,
           tb_test_url:      row.tb_test_url      ?? null,
           parking_pass_url: row.parking_pass_url ?? null,
+          attendance_policies_url: row.attendance_policies_url ?? null,
+          volunteer_uploads: row.volunteer_uploads ?? [],
         }
       })
       setRecentChecklist(map)
     }
+  }
+
+  // Loads the saved avatar for each completed application so the Recently
+  // Added cards show the real profile picture (and can open the profile from
+  // it). Missing avatars simply leave the card showing the name's initial.
+  async function loadRecentPhotos(apps) {
+    const linked = apps.filter(a => a.volunteer_id)
+    if (!linked.length) return
+    const { data: profileRows, error } = await supabase
+      .from('profiles')
+      .select('id, avatar_url')
+      .in('id', linked.map(a => a.volunteer_id))
+    if (error || !profileRows) return
+    const avatarById = new Map(profileRows.map(p => [p.id, p.avatar_url]))
+
+    // Sign every avatar that isn't already cached (and still fresh) in one
+    // request instead of one per applicant.
+    const now = Date.now()
+    const paths = [...new Set(linked.map(a => avatarById.get(a.volunteer_id)).filter(Boolean))]
+    const stale = paths.filter(path => {
+      const hit = avatarUrlCache.get(path)
+      return !hit || now - hit.signedAt > AVATAR_URL_TTL_MS
+    })
+    if (stale.length) {
+      const { data: signed } = await supabase.storage.from(AVATAR_BUCKET).createSignedUrls(stale, 3600)
+      ;(signed || []).forEach(row => {
+        if (row?.path && row.signedUrl) avatarUrlCache.set(row.path, { url: row.signedUrl, signedAt: now })
+      })
+    }
+
+    const entries = linked.map(a => {
+      const path = avatarById.get(a.volunteer_id)
+      if (!path) return null
+      const hit = avatarUrlCache.get(path)
+      return hit?.url ? [a.id, hit.url] : null
+    })
+    setRecentPhotoUrls(prev => ({ ...prev, ...Object.fromEntries(entries.filter(Boolean)) }))
+    setFailedPhotoIds(prev => {
+      const ids = entries.filter(Boolean).map(([id]) => id)
+      if (!ids.some(id => prev[id])) return prev
+      const next = { ...prev }
+      ids.forEach(id => delete next[id])
+      return next
+    })
   }
 
   async function loadChecklist(applicantId) {
@@ -1724,17 +2089,34 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
       background_check: data.background_check ?? false,
       welcome_packet:   data.welcome_packet   ?? false,
       parking_pass:     data.parking_pass     ?? false,
+      attendance_policies: data.attendance_policies ?? false,
       id_check:         data.id_check         ?? false,
+      profile_picture:  data.profile_picture   ?? false,
       immunization:     data.immunization     ?? false,
       licenses_certifications: data.licenses_certifications ?? false,
       licenses_url:            data.licenses_url ?? null,
       background_check_url: data.background_check_url ?? null,
       id_check_url:     data.id_check_url     ?? null,
+      profile_picture_url: data.profile_picture_url ?? null,
       confidentiality_url: data.confidentiality_url ?? null,
       immunization_url: data.immunization_url ?? null,
       tb_test_url:      data.tb_test_url      ?? null,
       parking_pass_url: data.parking_pass_url ?? null,
+      attendance_policies_url: data.attendance_policies_url ?? null,
+      volunteer_uploads: data.volunteer_uploads ?? [],
     } : EMPTY_CHECKLIST)
+  }
+
+  // True when the applicant has a TB test document on file. Read straight from
+  // the DB rather than the local checklist state, so a document uploaded (or
+  // removed) while this page was open is still accounted for.
+  async function hasUploadedTbTest(applicantId) {
+    const { data } = await supabase
+      .from('onboarding_checklists')
+      .select('tb_test_url')
+      .eq('applicant_id', applicantId)
+      .maybeSingle()
+    return !!data?.tb_test_url
   }
 
   async function loadTemplates() {
@@ -1771,8 +2153,35 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
 
   async function saveOnboardProgress(applicantId, patch) {
     setSavingStep(true)
-    await supabase.from('volunteer_applications').update(patch).eq('id', applicantId)
+    setSaveError(null)
+    const { error } = await supabase.from('volunteer_applications').update(patch).eq('id', applicantId)
     setSavingStep(false)
+    if (error) {
+      setSaveError(error.message)
+      msg(error.message, 'error')
+      return false
+    }
+    return true
+  }
+
+  // Switching onboarding step tabs attempts to save the current step's data
+  // first, so admins don't have to click "Save & Next" to keep their edits.
+  async function handleOnboardTabSwitch(applicantId, nextStep) {
+    if (nextStep === onboardStep || savingStep) return
+    let patch = null
+    if (onboardStep === 1 && onboardForm.affiliation) {
+      patch = {
+        onboard_affiliation: onboardForm.affiliation,
+        onboard_affil_data: buildAffilData(),
+      }
+    } else if (onboardStep === 2 && onboardForm.default_role) {
+      patch = { onboard_default_role: onboardForm.default_role }
+    }
+    if (patch) {
+      const ok = await saveOnboardProgress(applicantId, patch)
+      if (!ok) return
+    }
+    setOnboardStep(nextStep)
   }
 
   // ─── Admin notes (application/needs/wants) ────────────────────────────────
@@ -1888,7 +2297,8 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
   // Interview "Create Volunteer Profile" confirm: creates the account with
   // just the picked affiliation (no position/docs checks), moves the
   // applicant to onboarding, and sends the onboarding email for that
-  // affiliation. Full validation happens later at the Move To Training gate.
+  // affiliation. Full validation happens later at the Move to Waitlist gate.
+  // `silent` skips the welcome email (the account and stage move are identical).
   async function confirmCreateAtInterview(silent = false) {
     if (!affiliationModal) return
     const { applicant } = affiliationModal
@@ -1897,7 +2307,8 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
 
     setMovingStage(true)
 
-    const uid = await createAccountAndProfile(applicant, affiliation, onboardForm)
+    const tbTestUploaded = await hasUploadedTbTest(applicant.id)
+    const uid = await createAccountAndProfile(applicant, affiliation, onboardForm, tbTestUploaded)
     if (!uid) { setMovingStage(false); return }
 
     // Move stage (persisting the picked affiliation for the onboarding steps)
@@ -1927,12 +2338,12 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     if (!silent) {
       // Fire the correct email template based on affiliation
       const emailStage = affiliation === 'missionary' ? 'onboarding_missionary' : 'onboarding'
-      const emailOk = await sendStageEmail({...applicant, onboard_affiliation: affiliation}, emailStage, {quiet: true})
+      const emailOk = await sendStageEmail({ ...applicant, onboard_affiliation: affiliation }, emailStage, { quiet: true })
       msg(
-          emailOk
-              ? `Profile created for ${applicant.full_name} — moved to onboarding, email sent (temp password BFC2025!)`
-              : `Profile created for ${applicant.full_name} — moved to onboarding, but the welcome email failed to send (temp password BFC2025!)`,
-          emailOk ? 'success' : 'error'
+        emailOk
+          ? `Profile created for ${applicant.full_name} — moved to onboarding, email sent (temp password BFC2025!)`
+          : `Profile created for ${applicant.full_name} — moved to onboarding, but the welcome email failed to send (temp password BFC2025!)`,
+        emailOk ? 'success' : 'error'
       )
     } else {
       msg(`Profile created for ${applicant.full_name} — moved to onboarding (No email sent)`)
@@ -1941,45 +2352,21 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     setAffiliationModal(null)
   }
 
-  // ─── Training stage: availability & trained-roles editing, waitlist/reject ─
+  // ─── Waitlist hand-off (onboarding final step) ────────────────────────────
 
-  // The applicant/onboarding row stores these under the onboard_-prefixed
-  // column names; the waitlist table (and the rest of this component) uses
-  // the shorter preferred_slots/preferred_roles names, so this maps between
-  // the two wherever we read from or write to volunteer_applications.
-  const TRAINING_FIELD_COLUMN = {
-    preferred_slots: 'onboard_preferred_slots',
-    preferred_roles: 'onboard_preferred_roles',
-  }
-
-  // Merges any in-progress local edits for this applicant with what's already
-  // saved on their application row, so callers always see the latest values
-  // regardless of whether a given field has been touched yet.
-  function getTrainingDraft(applicant) {
+  // Falls back to what the applicant said on their application when staff
+  // haven't set/overridden availability, instead of starting blank.
+  function getWaitlistDraft(applicant) {
     const savedSlots = applicant.onboard_preferred_slots
     const statedSlots = getStatedAvailability(applicant).map(s => s.key)
     return {
-      // Fall back to what the applicant said on their application if staff
-      // haven't set/overridden availability yet, instead of starting blank.
-      preferred_slots: trainingDrafts[applicant.id]?.preferred_slots ?? (savedSlots?.length ? savedSlots : statedSlots),
-      preferred_roles: trainingDrafts[applicant.id]?.preferred_roles ?? applicant.onboard_preferred_roles ?? [],
+      preferred_slots: savedSlots?.length ? savedSlots : statedSlots,
+      preferred_roles: applicant.onboard_preferred_roles ?? [],
     }
   }
 
-  async function updateTrainingField(applicantId, field, value) {
-    setTrainingDrafts(prev => ({
-      ...prev,
-      [applicantId]: { ...(prev[applicantId] || {}), [field]: value },
-    }))
-    setTrainingSaving(prev => ({ ...prev, [applicantId]: true }))
-    const column = TRAINING_FIELD_COLUMN[field]
-    const { error } = await supabase.from('volunteer_applications').update({ [column]: value }).eq('id', applicantId)
-    if (error) msg(`Failed to save ${field === 'preferred_slots' ? 'availability' : 'trained roles'}: ${error.message}`, 'error')
-    setTrainingSaving(prev => ({ ...prev, [applicantId]: false }))
-  }
-
   async function moveToWaitlist(applicant) {
-    const { preferred_slots, preferred_roles } = getTrainingDraft(applicant)
+    const { preferred_slots, preferred_roles } = getWaitlistDraft(applicant)
     setMovingToWaitlistId(applicant.id)
 
     const { error: waitlistErr } = await supabase.from('waitlist').insert({
@@ -1991,7 +2378,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     })
     // If the insert fails — most commonly because this volunteer was already
     // added to the waitlist manually, outside this flow — don't leave them
-    // stuck in Training. Fall through to the stage update either way, and
+    // stuck in onboarding. Fall through to the stage update either way, and
     // just flag that the waitlist insert didn't go through so staff can
     // confirm the existing waitlist entry looks right.
     if (waitlistErr) {
@@ -2007,6 +2394,16 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
       return
     }
 
+    // Carry the onboarding profile picture over to their real avatar. This is
+    // best-effort: a storage failure must not undo the completed waitlist move.
+    let avatarCopyError = null
+    try {
+      await copyOnboardingProfilePicture(supabase, applicant.id, applicant.volunteer_id)
+    } catch (e) {
+      avatarCopyError = e
+      console.warn('Could not copy onboarding profile picture:', e)
+    }
+
     await audit(
       waitlistErr ? 'moved_to_waitlist_stage_only' : 'moved_to_waitlist',
       'volunteer', applicant.volunteer_id, applicant.full_name,
@@ -2015,259 +2412,628 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
         : `preferred_roles: ${preferred_roles.join(', ') || 'none'}`
     )
     if (!waitlistErr) msg(`${applicant.full_name} moved to the waitlist`)
+    if (avatarCopyError) {
+      msg(`Waitlist move complete, but the onboarding profile picture could not be copied: ${await describeStorageError(avatarCopyError)}`, 'error')
+    }
 
-    setTrainingDrafts(prev => { const next = { ...prev }; delete next[applicant.id]; return next })
     setSelected(null)
     await loadAll()
     setActiveTab('recent')
     setMovingToWaitlistId(null)
   }
 
-  // Removes the volunteer from the active pipeline without touching their
-  // account — they keep their profile/login, they're just not moving into
-  // active service right now. Distinct from the pre-profile "Reject
-  // Application" flow (openRejectModal/confirmReject), which sends a
-  // rejection email and never created an account in the first place.
-  async function rejectFromTraining(applicant) {
-    setRejectingTrainingId(applicant.id)
-    const { error } = await supabase.from('volunteer_applications')
-      .update({ stage: 'completed', stage_updated_at: new Date().toISOString() })
-      .eq('id', applicant.id)
-    if (error) {
-      msg(error.message, 'error')
-      setRejectingTrainingId(null)
-      return
-    }
-    await audit('rejected_from_training', 'volunteer', applicant.volunteer_id, applicant.full_name,
-      'moved to Recently Added — account kept active')
-    msg(`${applicant.full_name} moved to Recently Added`)
-
-    setTrainingDrafts(prev => { const next = { ...prev }; delete next[applicant.id]; return next })
-    setSelected(null)
-    await loadAll()
-    setActiveTab('recent')
-    setRejectingTrainingId(null)
-  }
-
   async function toggleChecklistItem(applicantId, key, value) {
     setSavingChecklist(true)
-    const next = { ...checklist, [key]: value }
-    setChecklist(next)
-    const { error } = await supabase.from('onboarding_checklists')
-      .upsert({ applicant_id: applicantId, ...next, updated_at: new Date().toISOString() }, { onConflict: 'applicant_id' })
-    if (error) { msg(error.message, 'error'); setChecklist(checklist) }
+    const prev = checklist
+    setChecklist({ ...prev, [key]: value })
+    const now = new Date().toISOString()
+
+    // Only write the approval flag — never the whole checklist. A volunteer
+    // may have replaced a document while this page was open, and upserting
+    // every column would silently revert their newer upload.
+    const { data, error } = await supabase.from('onboarding_checklists')
+      .update({ [key]: value, updated_at: now })
+      .eq('applicant_id', applicantId)
+      .select('applicant_id')
+
+    if (error) {
+      msg(error.message, 'error')
+      setChecklist(prev)
+    } else if (!data || data.length === 0) {
+      // No checklist row yet (nothing uploaded/toggled before) — create one
+      // with explicit defaults so the insert never depends on table defaults.
+      const { error: insErr } = await supabase.from('onboarding_checklists').insert({
+        applicant_id: applicantId,
+        confidentiality_agreement: false,
+        tb_test: false,
+        background_check: false,
+        welcome_packet: false,
+        parking_pass: false,
+        attendance_policies: false,
+        id_check: false,
+        profile_picture: false,
+        immunization: false,
+        licenses_certifications: false,
+        [key]: value,
+        updated_at: now,
+      })
+      if (insErr) { msg(insErr.message, 'error'); setChecklist(prev) }
+    }
+
     setSavingChecklist(false)
   }
 
-  async function uploadChecklistFiles(applicantId, item, filesArr) {
-    if (!filesArr.length || !item.bucket || !item.urlKey) {
-      throw new Error('Invalid file upload')
+  // ─── Onboarding checklist: multi-file documents ───────────────────────────
+  // Drops one item's "volunteer upload" flag from local state, so the pill
+  // disappears as soon as an admin fills out / edits that document.
+  function clearVolunteerUploadFlag(applicantId, itemKey, isRecent = false) {
+    if (isRecent) {
+      setRecentChecklist(prev => ({
+        ...prev,
+        [applicantId]: {
+          ...(prev[applicantId] || { ...EMPTY_CHECKLIST }),
+          volunteer_uploads: (prev[applicantId]?.volunteer_uploads || []).filter(k => k !== itemKey),
+        },
+      }))
+    } else {
+      setChecklist(prev => ({
+        ...prev,
+        volunteer_uploads: (prev.volunteer_uploads || []).filter(k => k !== itemKey),
+      }))
     }
-
-    const zip = new JSZip()
-
-    for (const file of filesArr) {
-      zip.file(file.name, file)
-    }
-
-    const zipBlob = await zip.generateAsync({ type: 'blob' })
-
-    const path = `${applicantId}/${item.key}-${Date.now()}.zip`
-
-    const { error } = await supabase.storage
-        .from(item.bucket)
-        .upload(path, zipBlob, {
-          contentType: 'application/zip',
-          upsert: true
-        })
-
-    if (error) throw error
-
-    return path
   }
 
+  // Writes only the generated form's own columns (approval + path) plus its
+  // "volunteer uploaded" flag. Upserting the whole checklist from React state
+  // here used to revert a volunteer's newer upload or another admin's approval
+  // made after this page loaded.
+  async function saveGeneratedForm(applicantId, item, filename) {
+    // Remember the PDF this one replaces so it can be deleted afterwards.
+    const { data: prevRow } = await supabase.from('onboarding_checklists')
+      .select(item.urlKey)
+      .eq('applicant_id', applicantId)
+      .maybeSingle()
+    const replacedPath = prevRow?.[item.urlKey] ?? null
+
+    const { error } = await supabase.from('onboarding_checklists')
+      .upsert({
+        applicant_id: applicantId,
+        [item.key]: true,
+        [item.urlKey]: filename,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'applicant_id' })
+    if (error) {
+      if (item.bucket) await supabase.storage.from(item.bucket).remove([filename])   // don't leave the new PDF orphaned
+      throw error
+    }
+
+    // The replaced PDF is no longer referenced — delete it so it doesn't pile up.
+    if (item.bucket) await removeReplacedFiles(supabase, item.bucket, item.label, [replacedPath], filename)
+
+    // Clear just this item's volunteer-upload flag, if set.
+    const { data: row } = await supabase.from('onboarding_checklists')
+      .select('volunteer_uploads')
+      .eq('applicant_id', applicantId)
+      .maybeSingle()
+    if ((row?.volunteer_uploads || []).includes(item.key)) {
+      await supabase.from('onboarding_checklists')
+        .update({ volunteer_uploads: row.volunteer_uploads.filter(k => k !== item.key) })
+        .eq('applicant_id', applicantId)
+    }
+  }
+
+  // Re-reads the item's current path/flag from the DB right before changing it,
+  // so a document the volunteer uploaded while this page was open isn't lost.
+  async function getFreshItemState(applicantId, item) {
+    const { data, error } = await supabase.from('onboarding_checklists')
+      .select(`${item.urlKey}, volunteer_uploads`)
+      .eq('applicant_id', applicantId)
+      .maybeSingle()
+    if (error) throw error
+    return {
+      path:    data?.[item.urlKey] ?? null,
+      flagged: (data?.volunteer_uploads || []).includes(item.key),
+    }
+  }
+
+  // Writes the item's full file list as a new zip, points the checklist at it,
+  // then deletes the zip it replaces. An empty list clears the item. Shared by
+  // the onboarding checklist and the Recently Added panel so both write through
+  // the targeted admin RPC instead of upserting a whole stale checklist row.
+  async function writeChecklistFiles(applicantId, item, oldPath, files) {
+    let newPath = null
+    let replacedPath = null   // the path the database reports it replaced
+
+    if (files.length > 0) {
+      newPath = await writeChecklistZip(supabase, item.bucket, applicantId, item.key, files)
+
+      // Targeted RPC: writes only this item's URL (and clears its volunteer flag
+      // server-side). It never touches other URLs, flags, or approvals, so a
+      // concurrently-uploaded document isn't clobbered.
+      const { data: rpcReplaced, error } = await supabase.rpc('admin_set_checklist_file', {
+        p_applicant_id: applicantId,
+        p_item_key: item.key,
+        p_url: newPath,
+      })
+      if (error) {
+        await supabase.storage.from(item.bucket).remove([newPath])   // don't leave the new zip orphaned
+        throw error
+      }
+      replacedPath = rpcReplaced
+    } else {
+      // Last file removed — clear just this item's path.
+      const { error } = await supabase.from('onboarding_checklists')
+        .update({ [item.urlKey]: null, updated_at: new Date().toISOString() })
+        .eq('applicant_id', applicantId)
+      if (error) throw error
+    }
+
+    // The old zip is superseded; delete it so replaced/removed files don't pile up.
+    // The RPC returns the path it actually replaced; the path this page read is
+    // cleaned up too.
+    await removeReplacedFiles(supabase, item.bucket, item.label, [replacedPath, oldPath], newPath)
+
+    return newPath
+  }
+
+  // Onboarding checklist target: updates the selected applicant's local state.
+  async function commitChecklistFiles(applicantId, item, oldPath, files) {
+    const newPath = await writeChecklistFiles(applicantId, item, oldPath, files)
+
+    setChecklist(prev => ({
+      ...prev,
+      [item.urlKey]: newPath,
+      volunteer_uploads: newPath
+        ? (prev.volunteer_uploads || []).filter(k => k !== item.key)
+        : (prev.volunteer_uploads || []),
+    }))
+    setChecklistFiles(prev => {
+      const next = { ...prev }
+      if (newPath) next[item.key] = { path: newPath, files: files.map(({ name, source }) => ({ name, source })) }
+      else delete next[item.key]
+      return next
+    })
+  }
+
+  // Recently Added target: same storage/RPC write, but updates the completed
+  // applicant's state instead of the selected applicant's. The volunteer-upload
+  // flag is kept in sync locally too — the RPC clears it server-side.
+  async function commitRecentChecklistFiles(applicantId, item, oldPath, files) {
+    const newPath = await writeChecklistFiles(applicantId, item, oldPath, files)
+
+    setRecentChecklist(prev => ({
+      ...prev,
+      [applicantId]: {
+        ...(prev[applicantId] || { ...EMPTY_CHECKLIST }),
+        [item.urlKey]: newPath,
+        volunteer_uploads: newPath
+          ? (prev[applicantId]?.volunteer_uploads || []).filter(k => k !== item.key)
+          : (prev[applicantId]?.volunteer_uploads || []),
+      },
+    }))
+    setRecentFiles(prev => {
+      const app = { ...(prev[applicantId] || {}) }
+      if (newPath) app[item.key] = { path: newPath, files: files.map(({ name, source }) => ({ name, source })) }
+      else delete app[item.key]
+      return { ...prev, [applicantId]: app }
+    })
+  }
+
+  // Adds the picked files to whatever is already on the item.
   async function handleFileUpload(applicantId, item, filesArr) {
     if (!filesArr.length || !item.bucket || !item.urlKey) return
+
+    const tooBig = filesArr.find(file => file.size > MAX_FILE_SIZE)
+    if (tooBig) { msg(`${tooBig.name} is larger than 5 MB`, 'error'); return }
 
     setUploadingKey(item.key)
 
     try {
-      const path = await uploadChecklistFiles(
-          applicantId,
-          item,
-          filesArr
-      )
+      const { path: oldPath, flagged } = await getFreshItemState(applicantId, item)
+      const existing = oldPath ? await readStoredFiles(supabase, item.bucket, oldPath, flagged, true) : []
 
-      const next = {
-        ...checklist,
-        [item.urlKey]: path
-      }
+      const taken = new Set(existing.map(f => f.name))
+      const added = filesArr.map(file => {
+        const name = uniqueFileName(file.name, taken)
+        taken.add(name)
+        return { name, data: file, source: 'admin' }
+      })
 
-      setChecklist(next)
-
-      const { error: dbErr } = await supabase
-          .from('onboarding_checklists')
-          .upsert(
-              {
-                applicant_id: applicantId,
-                ...next,
-                updated_at: new Date().toISOString()
-              },
-              {
-                onConflict: 'applicant_id'
-              }
-          )
-
-      if (dbErr) {
-        msg(dbErr.message, 'error')
-      } else {
-        msg(`${item.label} uploaded`)
-      }
-
+      await commitChecklistFiles(applicantId, item, oldPath, [...existing, ...added])
+      msg(added.length === 1 ? `${item.label}: ${added[0].name} uploaded` : `${item.label}: ${added.length} files uploaded`)
     } catch (e) {
-      msg(e.message, 'error')
+      msg(await describeStorageError(e, 'Upload failed'), 'error')
     } finally {
       setUploadingKey(null)
     }
   }
 
+  // Removes one file from the item (permanently deletes it from storage).
+  async function handleRemoveFile(applicantId, item, fileName) {
+    const ok = await confirmAction({
+      label: 'Remove this file?',
+      confirmText: 'Yes',
+      cancelText: 'No',
+      danger: true,
+    })
+    if (!ok) return
+
+    setRemovingFile({ itemKey: item.key, name: fileName })
+
+    try {
+      const { path: oldPath, flagged } = await getFreshItemState(applicantId, item)
+      const existing  = oldPath ? await readStoredFiles(supabase, item.bucket, oldPath, flagged, true) : []
+      const remaining = existing.filter(f => f.name !== fileName)
+
+      if (remaining.length === existing.length) {
+        // Already gone (e.g. someone else changed it) — resync the list.
+        msg('That file is no longer on record', 'error')
+        await loadChecklist(applicantId)
+        return
+      }
+
+      await commitChecklistFiles(applicantId, item, oldPath, remaining)
+      msg(`${fileName} removed`)
+    } catch (e) {
+      msg(await describeStorageError(e, 'Remove failed'), 'error')
+    } finally {
+      setRemovingFile(null)
+    }
+  }
+
+  // The row points at an object that is no longer in Storage (old uploads that
+  // were offloaded/deleted), so there is nothing to list, open, or merge into.
+  // Drop just the DB reference so the item isn't stuck. Storage is deliberately
+  // left alone: "Object not found" is also what a permissions failure looks
+  // like, so deleting here could destroy a file this session merely can't see.
+  async function handleClearBrokenFile(applicantId, item) {
+    const ok = await confirmAction({
+      label: 'Missing file. Delete the reference?',
+      confirmText: 'Yes',
+      cancelText: 'No',
+      danger: false,
+    })
+    if (!ok) return
+
+    setRemovingFile({ itemKey: item.key, name: null })
+    try {
+      const { error } = await supabase.from('onboarding_checklists')
+        .update({ [item.urlKey]: null, updated_at: new Date().toISOString() })
+        .eq('applicant_id', applicantId)
+      if (error) throw error
+
+      setChecklist(prev => ({ ...prev, [item.urlKey]: null }))
+      setChecklistFiles(prev => { const next = { ...prev }; delete next[item.key]; return next })
+      msg(`${item.label} cleared — you can upload a new file`)
+    } catch (e) {
+      msg(await describeStorageError(e, 'Could not clear the file'), 'error')
+    } finally {
+      setRemovingFile(null)
+    }
+  }
+
+  // Opens a single file from a stored document in a new tab. The document is a
+  // zip, so the named entry is extracted first (see extractStoredFile).
+  async function openStoredFile(item, path, fileName) {
+    if (!path) return
+
+    // Open the tab now, inside the click, so the popup isn't blocked while the
+    // file is being fetched.
+    const tab = window.open('', '_blank')
+    try {
+      const blob = await extractStoredFile(supabase, item.bucket, path, fileName)
+      const url  = URL.createObjectURL(new Blob([blob], { type: mimeForFileName(fileName) }))
+      if (tab) {
+        tab.location.href = url
+      } else {
+        const link = document.createElement('a')
+        link.href = url; link.download = fileName
+        document.body.appendChild(link); link.click(); document.body.removeChild(link)
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 300000)
+    } catch (e) {
+      tab?.close()
+      const detail = await describeStorageError(e)
+      // A missing object is a dead reference, not a permissions problem — say
+      // so, and offer to clear it (the row can then take a new upload).
+      if (/object not found|not_found|404/i.test(detail)) {
+        msg(`File is missing from Storage: ${detail}`, 'error')
+      } else {
+        msg(`Could not open file: ${detail}`, 'error')
+      }
+    }
+  }
+
+  async function openChecklistFile(item, fileName) {
+    await openStoredFile(item, checklist[item.urlKey], fileName)
+  }
+
+  async function openRecentFile(applicantId, item, fileName) {
+    await openStoredFile(item, recentChecklist[applicantId]?.[item.urlKey], fileName)
+  }
+
+  // Opens one file from the applicant's resume. The resume lives in the
+  // "resumes" bucket under volunteer_applications.resume_url.
+  async function openRecentResume(applicantId, fileName) {
+    const applicant = completed.find(a => a.id === applicantId)
+    await openStoredFile({ bucket: RESUME_BUCKET }, applicant?.resume_url, fileName)
+  }
+
   // ─── Recently Added: per-item file upload ─────────────────────────────────
 
+  // Adds the picked files to whatever is already on the item, the same way the
+  // onboarding checklist does — through the targeted admin RPC, never a
+  // whole-row upsert (which would rewrite other items from a stale snapshot).
   async function handleRecentFileUpload(applicantId, item, filesArr) {
     if (!filesArr.length || !item.bucket || !item.urlKey) return
 
-    const uploadKey = `${applicantId}-${item.key}`
-    setRecentUploadingKey(uploadKey)
+    const tooBig = filesArr.find(file => file.size > MAX_FILE_SIZE)
+    if (tooBig) { msg(`${tooBig.name} is larger than 5 MB`, 'error'); return }
+
+    setRecentUploadingKey(`${applicantId}-${item.key}`)
 
     try {
-      const path = await uploadChecklistFiles(
-          applicantId,
-          item,
-          filesArr
-      )
+      const { path: oldPath, flagged } = await getFreshItemState(applicantId, item)
+      const existing = oldPath ? await readStoredFiles(supabase, item.bucket, oldPath, flagged, true) : []
 
-      const existing =
-          recentChecklist[applicantId] || { ...EMPTY_CHECKLIST }
+      const taken = new Set(existing.map(f => f.name))
+      const added = filesArr.map(file => {
+        const name = uniqueFileName(file.name, taken)
+        taken.add(name)
+        return { name, data: file, source: 'admin' }
+      })
 
-      const next = {
-        ...existing,
-        [item.urlKey]: path,
-        [item.key]: true,
-      }
-
-      setRecentChecklist(prev => ({
-        ...prev,
-        [applicantId]: next
-      }))
-
-      const { error: dbErr } = await supabase
-          .from('onboarding_checklists')
-          .upsert(
-              {
-                applicant_id: applicantId,
-                ...next,
-                updated_at: new Date().toISOString()
-              },
-              {
-                onConflict: 'applicant_id'
-              }
-          )
-
-      if (dbErr) {
-        msg(dbErr.message, 'error')
-      } else {
-        msg(`${item.label} uploaded`)
-      }
-
+      await commitRecentChecklistFiles(applicantId, item, oldPath, [...existing, ...added])
+      msg(added.length === 1 ? `${item.label}: ${added[0].name} uploaded` : `${item.label}: ${added.length} files uploaded`)
     } catch (e) {
-      msg(e.message, 'error')
+      msg(await describeStorageError(e, 'Upload failed'), 'error')
     } finally {
       setRecentUploadingKey(null)
     }
   }
 
-  async function handleRecentPhotoUpload(applicantId, file) {
-    if (!file) return
-    setRecentPhotoUploading(applicantId)
+  // Removes one file from the item (rebuilds the zip without it).
+  async function handleRecentRemoveFile(applicantId, item, fileName) {
+    const ok = await confirmAction({
+      label: 'Remove this file?',
+      confirmText: 'Yes',
+      cancelText: 'No',
+      danger: true,
+    })
+    if (!ok) return
+
+    setRecentRemovingFile({ applicantId, itemKey: item.key, name: fileName })
+
     try {
-      const compressed = await compressImage(file)
-      const path = `${applicantId}/avatar.jpg`
-      const { error: upErr } = await supabase.storage
-        .from('avatars')
-        .upload(path, compressed, { contentType: 'image/jpeg', upsert: true })
-      if (upErr) { msg(upErr.message, 'error'); setRecentPhotoUploading(null); return }
-      // Also write avatar_url to the profile row (volunteer_id links application → profile)
-      const app = completed.find(a => a.id === applicantId)
-      if (app?.volunteer_id) {
-        await supabase.from('profiles').update({ avatar_url: path }).eq('id', app.volunteer_id)
+      const { path: oldPath, flagged } = await getFreshItemState(applicantId, item)
+      const existing  = oldPath ? await readStoredFiles(supabase, item.bucket, oldPath, flagged, true) : []
+      const remaining = existing.filter(f => f.name !== fileName)
+
+      if (remaining.length === existing.length) {
+        msg('That file is no longer on record', 'error')
+        return
       }
-      const { data } = await supabase.storage.from('avatars').createSignedUrl(path, 3600)
-      if (data?.signedUrl) {
-        setRecentPhotoUrls(prev => ({ ...prev, [applicantId]: data.signedUrl }))
-      }
-      msg('Photo uploaded!')
+
+      await commitRecentChecklistFiles(applicantId, item, oldPath, remaining)
+      msg(`${fileName} removed`)
     } catch (e) {
-      msg('Upload failed: ' + e.message, 'error')
+      msg(await describeStorageError(e, 'Remove failed'), 'error')
+    } finally {
+      setRecentRemovingFile(null)
     }
-    setRecentPhotoUploading(null)
   }
 
-  async function openFile(bucket, storagePath) {
-    const { data, error } = await supabase.storage.from(bucket).createSignedUrl(storagePath, 120)
-    if (error) { msg('Could not open file', 'error'); return }
-    window.open(data.signedUrl, '_blank')
+  // The row points at an object that is no longer in Storage. Drop just the DB
+  // reference so the item isn't stuck and a new file can be attached.
+  async function handleRecentClearBrokenFile(applicantId, item) {
+    const ok = await confirmAction({
+      label: 'Missing file. Delete the reference?',
+      confirmText: 'Yes',
+      cancelText: 'No',
+      danger: false,
+    })
+    if (!ok) return
+
+    setRecentRemovingFile({ applicantId, itemKey: item.key, name: null })
+    try {
+      const { error } = await supabase.from('onboarding_checklists')
+        .update({ [item.urlKey]: null, updated_at: new Date().toISOString() })
+        .eq('applicant_id', applicantId)
+      if (error) throw error
+
+      setRecentChecklist(prev => ({
+        ...prev,
+        [applicantId]: {
+          ...(prev[applicantId] || { ...EMPTY_CHECKLIST }),
+          [item.urlKey]: null,
+          volunteer_uploads: (prev[applicantId]?.volunteer_uploads || []).filter(k => k !== item.key),
+        },
+      }))
+      setRecentFiles(prev => {
+        const app = { ...(prev[applicantId] || {}) }
+        delete app[item.key]
+        return { ...prev, [applicantId]: app }
+      })
+      msg(`${item.label} cleared — you can upload a new file`)
+    } catch (e) {
+      msg(await describeStorageError(e, 'Could not clear the file'), 'error')
+    } finally {
+      setRecentRemovingFile(null)
+    }
+  }
+
+  // ─── Recently Added: resume files ──────────────────────────────────────────
+
+  // The resume is stored the same way as the other documents: a zip in the
+  // "resumes" bucket that volunteer_applications.resume_url points at. Older
+  // applications have a single file there instead, which readStoredFiles
+  // returns as a one-file list — so both shapes are handled by the same code.
+
+  // Re-reads the applicant's current resume path so a resume attached from
+  // elsewhere (e.g. the application form) isn't overwritten by a stale copy.
+  async function getFreshResumePath(applicantId) {
+    const { data, error } = await supabase.from('volunteer_applications')
+      .select('resume_url')
+      .eq('id', applicantId)
+      .maybeSingle()
+    if (error) throw error
+    return data?.resume_url ?? null
+  }
+
+  // Writes the resume's full file list as a new zip and points resume_url at
+  // it, then deletes the object it replaces. An empty list clears the reference.
+  async function commitRecentResume(applicantId, oldPath, files) {
+    let newPath = null
+
+    if (files.length > 0) {
+      newPath = await writeChecklistZip(supabase, RESUME_BUCKET, applicantId, 'resume', files)
+
+      const { error } = await supabase.from('volunteer_applications')
+        .update({ resume_url: newPath })
+        .eq('id', applicantId)
+      if (error) {
+        await supabase.storage.from(RESUME_BUCKET).remove([newPath])  // don't leave the new zip orphaned
+        throw error
+      }
+    } else {
+      const { error } = await supabase.from('volunteer_applications')
+        .update({ resume_url: null })
+        .eq('id', applicantId)
+      if (error) throw error
+    }
+
+    // The old object is superseded; delete it so replaced/removed resumes
+    // don't pile up.
+    if (oldPath && oldPath !== newPath) {
+      const { error: delErr } = await supabase.storage.from(RESUME_BUCKET).remove([oldPath])
+      if (delErr) console.warn('Could not delete old resume file:', delErr)
+    }
+
+    setCompleted(prev => prev.map(a => (a.id === applicantId ? { ...a, resume_url: newPath } : a)))
+    setRecentResume(prev => {
+      const next = { ...prev }
+      if (newPath) next[applicantId] = { path: newPath, files: files.map(({ name, source }) => ({ name, source })) }
+      else delete next[applicantId]
+      return next
+    })
+  }
+
+  // Adds the picked files to whatever resumes are already on file.
+  async function handleRecentResumeUpload(applicantId, filesArr) {
+    if (!filesArr.length) return
+
+    const tooBig = filesArr.find(file => file.size > MAX_FILE_SIZE)
+    if (tooBig) { msg(`${tooBig.name} is larger than 5 MB`, 'error'); return }
+
+    setRecentResumeBusy({ applicantId, action: 'upload' })
+
+    try {
+      const oldPath = await getFreshResumePath(applicantId)
+      const existing = oldPath ? await readStoredFiles(supabase, RESUME_BUCKET, oldPath, false, true) : []
+
+      const taken = new Set(existing.map(f => f.name))
+      const added = filesArr.map(file => {
+        const name = uniqueFileName(file.name, taken)
+        taken.add(name)
+        return { name, data: file, source: 'admin' }
+      })
+
+      await commitRecentResume(applicantId, oldPath, [...existing, ...added])
+      msg(added.length === 1 ? `Resume: ${added[0].name} uploaded` : `Resume: ${added.length} files uploaded`)
+    } catch (e) {
+      msg(await describeStorageError(e, 'Upload failed'), 'error')
+    } finally {
+      setRecentResumeBusy(null)
+    }
+  }
+
+  // Removes one resume file (rebuilds the zip without it).
+  async function handleRecentResumeRemove(applicantId, fileName) {
+    const ok = await confirmAction({
+      label: 'Remove this file?',
+      confirmText: 'Yes',
+      cancelText: 'No',
+      danger: true,
+    })
+    if (!ok) return
+
+    setRecentResumeBusy({ applicantId, action: 'remove', name: fileName })
+
+    try {
+      const oldPath = await getFreshResumePath(applicantId)
+      const existing  = oldPath ? await readStoredFiles(supabase, RESUME_BUCKET, oldPath, false, true) : []
+      const remaining = existing.filter(f => f.name !== fileName)
+
+      if (remaining.length === existing.length) {
+        msg('That file is no longer on record', 'error')
+        return
+      }
+
+      await commitRecentResume(applicantId, oldPath, remaining)
+      msg(`${fileName} removed`)
+    } catch (e) {
+      msg(await describeStorageError(e, 'Remove failed'), 'error')
+    } finally {
+      setRecentResumeBusy(null)
+    }
+  }
+
+  // The resume points at an object that is no longer in Storage, so there is
+  // nothing to list, open, or merge into. Drop just the DB reference so the
+  // row isn't stuck. Storage is deliberately left alone: "Object not found" is
+  // also what a permissions failure looks like, so deleting here could destroy
+  // a file this session merely can't see.
+  async function handleRecentClearBrokenResume(applicantId) {
+    const ok = await confirmAction({
+      label: 'Missing file. Delete the reference?',
+      confirmText: 'Yes',
+      cancelText: 'No',
+      danger: false,
+    })
+    if (!ok) return
+
+    setRecentResumeBusy({ applicantId, action: 'clear' })
+    try {
+      const { error } = await supabase.from('volunteer_applications')
+        .update({ resume_url: null })
+        .eq('id', applicantId)
+      if (error) throw error
+
+      setCompleted(prev => prev.map(a => (a.id === applicantId ? { ...a, resume_url: null } : a)))
+      setRecentResume(prev => {
+        const next = { ...prev }
+        delete next[applicantId]
+        return next
+      })
+      msg('Resume cleared — you can upload a new file')
+    } catch (e) {
+      msg(await describeStorageError(e, 'Could not clear the file'), 'error')
+    } finally {
+      setRecentResumeBusy(null)
+    }
   }
 
   async function openResume(resumeUrl) {
     if (!resumeUrl) return
-    const { data, error } = await supabase.storage.from('resumes').createSignedUrl(resumeUrl, 60)
+
+    // A resume is normally a single file, but the Recently Added panel can
+    // attach more than one — those are stored as a zip. Open the first file
+    // inside the archive so this button still opens the resume itself.
+    if (/\.zip$/i.test(resumeUrl)) {
+      try {
+        const files = await readStoredFiles(supabase, RESUME_BUCKET, resumeUrl, false, false)
+        if (files.length > 0) {
+          await openStoredFile({ bucket: RESUME_BUCKET }, resumeUrl, files[0].name)
+          return
+        }
+      } catch (e) {
+        console.error('Could not read resume archive:', e)
+      }
+    }
+
+    const { data, error } = await supabase.storage.from(RESUME_BUCKET).createSignedUrl(resumeUrl, 60)
     if (error) { msg('Could not load resume', 'error'); return }
     window.open(data.signedUrl, '_blank')
-  }
-
-  // ─── Applicant photo helpers ──────────────────────────────────────────────
-
-  async function compressImage(file, maxDim = 480, quality = 0.75) {
-    return new Promise((resolve, reject) => {
-      const img = new Image()
-      const url = URL.createObjectURL(file)
-      img.onload = () => {
-        URL.revokeObjectURL(url)
-        let { width, height } = img
-        if (width > maxDim || height > maxDim) {
-          const scale = maxDim / Math.max(width, height)
-          width  = Math.round(width  * scale)
-          height = Math.round(height * scale)
-        }
-        const canvas = document.createElement('canvas')
-        canvas.width = width; canvas.height = height
-        const ctx = canvas.getContext('2d')
-        ctx.drawImage(img, 0, 0, width, height)
-        canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Canvas toBlob failed')), 'image/jpeg', quality)
-      }
-      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Image load failed')) }
-      img.src = url
-    })
-  }
-
-  async function handleApplicantPhotoUpload(file) {
-    if (!file || !selected) return
-    setUploadingApplicantPhoto(true)
-    try {
-      const compressed = await compressImage(file)
-      const path = `${selected.id}/avatar.jpg`
-      const { error: upErr } = await supabase.storage
-        .from('avatars')
-        .upload(path, compressed, { contentType: 'image/jpeg', upsert: true })
-      if (upErr) { msg(upErr.message, 'error'); setUploadingApplicantPhoto(false); return }
-      const { data } = await supabase.storage.from('avatars').createSignedUrl(path, 3600)
-      setApplicantPhotoUrl(data?.signedUrl || null)
-      setApplicantAvatarPath(path)
-      msg('Photo uploaded!')
-    } catch (e) {
-      msg('Upload failed: ' + e.message, 'error')
-    }
-    setUploadingApplicantPhoto(false)
   }
 
   async function makeApplicantZip(applicant) {
@@ -2512,7 +3278,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
       })
 
       if (files.length === 0) {
-        console.warn('[offload] no documents found — OneDrive upload skipped', {
+        console.warn('[offload] no documents found ΓÇö OneDrive upload skipped', {
           applicantId: applicant.id,
           name: applicant.full_name,
         })
@@ -2540,7 +3306,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
       }
 
       const archiveDetails = files.length === 0
-        ? 'no documents found — nothing archived to OneDrive'
+        ? 'no documents found ΓÇö nothing archived to OneDrive'
         : `archived ${files.length} file${files.length !== 1 ? 's' : ''} to OneDrive (${fileNames.join(', ')})` +
           (oneDriveArchive?.webUrl ? ` at ${oneDriveArchive.webUrl}` : '')
 
@@ -2555,7 +3321,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
       await loadAll() // we don't want to offload someone twice
 
       msg(files.length === 0
-        ? `Offloaded ${applicant.full_name}: no documents found — nothing archived`
+        ? `Offloaded ${applicant.full_name}: no documents found ΓÇö nothing archived`
         : `Offloaded ${applicant.full_name}: ${files.length} file${files.length !== 1 ? 's' : ''} archived (${fileLabels.join(', ')})`)
 
     } catch (error) {
@@ -2576,13 +3342,14 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
   // ─── Create volunteer profile ──────────────────────────────────────────────
   // Account creation is intentionally guard-free: affiliation, position, and
   // required docs are enforced later — by the onboarding steps and the gated
-  // "Move To Training" action — instead of blocking creation.
+  // "Move to Waitlist" action — instead of blocking creation.
 
   // Shared account-creation core for the interview and onboarding entry
   // points. Creates the auth user + profiles row. Returns the new profile id,
   // or null (with an error toast) when anything failed. `form` supplies the
-  // staff-entered extras/position and may be empty.
-  async function createAccountAndProfile(applicant, affil, form) {
+  // staff-entered extras/position and may be empty. `tbTestUploaded` records
+  // whether a TB test document is already on file for the applicant.
+  async function createAccountAndProfile(applicant, affil, form, tbTestUploaded = false) {
     const { data: fnData, error: fnErr } = await supabase.functions.invoke('create-volunteer', {
       body: { email: applicant.email, password: 'BFC2025!' },
     })
@@ -2590,18 +3357,25 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     if (fnData?.error) { msg(fnData.error, 'error'); return null }
 
     const { error: profileErr } = await supabase.from('profiles').insert(
-      buildProfileInsert(fnData.user.id, applicant, affil, form)
+      buildProfileInsert(fnData.user.id, applicant, affil, form, tbTestUploaded)
     )
     if (profileErr) { msg(profileErr.message, 'error'); return null }
     return fnData.user.id
   }
 
-  // Full profiles-row mapping used at creation. The training-gate sync reuses
-  // this and keeps only the onboarding-owned columns (see SYNC_COLUMNS):
+  // Full profiles-row mapping used at creation. The onboarding-final sync
+  // reuses this and keeps only the onboarding-owned columns (see SYNC_COLUMNS):
   // identity/contact columns are set once here, and the avatar only exists
   // at creation time.
-  function buildProfileInsert(uid, applicant, affil, form) {
+  // `tbTestUploaded` says whether a TB test document is on file for this
+  // applicant — it decides the TB expiration fallback (see tb_exp below).
+  function buildProfileInsert(uid, applicant, affil, form, tbTestUploaded = false) {
     const isProvider = affil === 'provider'
+    // A real expiration date is a "YYYY-MM-DD" string. "N/A" and "expired"
+    // are placeholders used elsewhere for credentials and mean no date here.
+    const tbExpDate = form.tb_exp && form.tb_exp !== 'N/A' && form.tb_exp !== 'expired'
+      ? form.tb_exp
+      : ''
     // profiles has no dedicated columns for educational_background, the raw
     // `skills` text field, or reference contacts — fold them into
     // admin_notes so this info isn't silently dropped when the applicant
@@ -2633,7 +3407,14 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
       bls_exp:     isProvider ? (form.bls_exp     || null) : null,
       dea_exp:     isProvider ? (form.dea_exp     || null) : null,
       ftca_exp:    isProvider ? (form.ftca_exp    || null) : null,
-      tb_exp:      isProvider ? (form.tb_exp      || null) : null,
+      // TB expiration: use the date staff entered. With no date, a TB test
+      // document on file means the test exists but its expiry was never
+      // recorded — store null so the profile shows "Not set". With no
+      // document either, the test doesn't apply to this volunteer — "N/A".
+      // The "N/A"/"expired" sentinels are placeholders, not real dates: they
+      // can be carried over from a profile created earlier in onboarding, so
+      // they fall through to the document-based fallback below.
+      tb_exp:      tbExpDate || (tbTestUploaded ? null : 'N/A'),
       admin_notes: [notesDraft || applicant.notes || null, extraInfo || null].filter(Boolean).join('\n\n') || null,
     }
   }
@@ -2648,44 +3429,48 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     'admin_notes',
   ]
 
-  // Final onboarding gate: moves the selected applicant to training. Requires
-  // the complete file (affiliation + position + required docs — the same
-  // allStepsValid check as the UI). Creates the profile first when the
-  // applicant doesn't have one yet, syncs the finalized info onto it, then
-  // moves the application to training.
-  async function finalizeOnboardingMoveToTraining() {
+  // Final onboarding gate: moves the selected applicant to the waitlist.
+  // Requires the complete file (affiliation + position + required approvals —
+  // the same allStepsValid check as the UI). Creates the profile first when
+  // the applicant doesn't have one yet, syncs the finalized info onto it, then
+  // moves the application to completed and adds them to the waitlist.
+  async function finalizeOnboardingMoveToWaitlist() {
     const applicant = selected
     if (!applicant) return
     if (!allStepsValid) {
-      const missing = !step1Valid() ? 'affiliation details' : !step2Valid ? 'default position' : `required documents (${missingRequiredDocs.join(', ')})`
-      msg(`Cannot move to training yet — missing ${missing}.`, 'error')
+      const parts = []
+      if (missingRequiredDocs.length > 0) parts.push(`Missing required: ${missingRequiredDocs.join(', ')}.`)
+      if (missingApprovalDocs.length > 0) parts.push(`Missing approval: ${missingApprovalDocs.join(', ')}.`)
+      msg(parts.join(' ') || `Missing required: ${getMissingOnboardingRequirements().join(', ')}.`, 'error')
       if (!step1Valid()) setOnboardStep(1)
       else if (!step2Valid) setOnboardStep(2)
       else setOnboardStep(3)
       return
     }
     setMovingStage(true)
+    // Read the TB test upload state from the DB so the expiration fallback
+    // reflects the documents actually on file, not a stale local checklist.
+    const tbTestUploaded = await hasUploadedTbTest(applicant.id)
     let uid = applicant.volunteer_id
     if (!uid) {
-      uid = await createAccountAndProfile(applicant, onboardForm.affiliation, onboardForm)
+      uid = await createAccountAndProfile(applicant, onboardForm.affiliation, onboardForm, tbTestUploaded)
       if (!uid) { setMovingStage(false); return }
       if (onVolunteerCreated) onVolunteerCreated()
     }
-    const full = buildProfileInsert(uid, applicant, onboardForm.affiliation, onboardForm)
+    const full = buildProfileInsert(uid, applicant, onboardForm.affiliation, onboardForm, tbTestUploaded)
     const syncPatch = Object.fromEntries(Object.entries(full).filter(([k]) => SYNC_COLUMNS.includes(k)))
     const { error: syncErr } = await supabase.from('profiles').update(syncPatch).eq('id', uid)
     if (syncErr) { msg(`Profile sync failed: ${syncErr.message}`, 'error'); setMovingStage(false); return }
-
     const { error: appErr } = await supabase.from('volunteer_applications')
-      .update({ stage: 'training', volunteer_id: uid, stage_updated_at: new Date().toISOString() })
+      .update({ volunteer_id: uid, stage_updated_at: new Date().toISOString() })
       .eq('id', applicant.id)
-    if (appErr) { msg(`Failed to move to training: ${appErr.message}`, 'error'); setMovingStage(false); return }
+    if (appErr) { msg(`Failed to update application: ${appErr.message}`, 'error'); setMovingStage(false); return }
 
-    await audit('pipeline_training', 'volunteer', uid, applicant.full_name, 'onboarding complete — moved to training')
-    msg(`${applicant.full_name} moved to training`)
+    await audit('onboarding_complete', 'volunteer', uid, applicant.full_name, 'onboarding complete — moved to waitlist')
     if (onVolunteerCreated) onVolunteerCreated()
-    setSelected(prev => prev?.id === applicant.id ? { ...prev, stage: 'training', volunteer_id: uid } : prev)
-    await loadAll()
+    const updated = { ...applicant, volunteer_id: uid }
+    setSelected(prev => prev?.id === applicant.id ? updated : prev)
+    await moveToWaitlist(updated)
     setMovingStage(false)
   }
 
@@ -2712,7 +3497,9 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
 
     setSelected(applicant)
     setOnboardStep(1)
+    setSaveError(null)
     setChecklist(EMPTY_CHECKLIST)
+    setChecklistFiles({})
     setNotesDraft(a.notes || '')
 
     // Staff-entered values (affiliData) take priority if they've already
@@ -2720,6 +3507,15 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     // the application itself (School/Program), so nobody has to re-ask a
     // question already answered.
     const affiliData = applicant.onboard_affil_data || {}
+    let profileTbExp = ''
+    if (applicant.stage === 'onboarding' && applicant.volunteer_id) {
+      const { data: profileRow } = await supabase
+        .from('profiles')
+        .select('tb_exp')
+        .eq('id', applicant.volunteer_id)
+        .maybeSingle()
+      profileTbExp = profileRow?.tb_exp || ''
+    }
     setOnboardForm({
       affiliation:   applicant.onboard_affiliation   || '',
       default_role:  applicant.onboard_default_role  || '',
@@ -2738,14 +3534,31 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
       bls_exp:           affiliData.bls_exp            || '',
       dea_exp:           affiliData.dea_exp            || '',
       ftca_exp:          affiliData.ftca_exp           || '',
-      tb_exp:            affiliData.tb_exp             || '',
+      tb_exp:            profileTbExp                   || affiliData.tb_exp || '',
     })
 
-    if (applicant.stage === 'onboarding') loadChecklist(applicant.id)
+    // Always re-read the checklist when opening an applicant so the file
+    // links and volunteer-upload pills reflect any upload made since the
+    // page was last rendered (e.g. the volunteer replaced a document).
+    if (applicant.stage === 'onboarding') await loadChecklist(applicant.id)
 
-    // Reset photo state — photo will appear only once uploaded this session
+    // Reset photo state, then load the saved avatar for an applicant who
+    // already has a volunteer profile. No profile row means no picture.
     setApplicantPhotoUrl(null)
     setApplicantAvatarPath(null)
+    if (applicant.volunteer_id) {
+      const { data: photoProfile } = await supabase
+        .from('profiles')
+        .select('avatar_url')
+        .eq('id', applicant.volunteer_id)
+        .maybeSingle()
+      if (photoProfile?.avatar_url) {
+        const { data: signed } = await supabase.storage
+          .from(AVATAR_BUCKET)
+          .createSignedUrl(photoProfile.avatar_url, 3600)
+        setApplicantPhotoUrl(signed?.signedUrl || null)
+      }
+    }
   }
 
   // ─── Derived ──────────────────────────────────────────────────────────────
@@ -2771,42 +3584,56 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
       return [...upcoming, ...past, ...noDate]
     }
     if (stageFilter === 'onboarding') {
-      // Sort by interview date descending; applicants without one go to the bottom.
-      const withDate    = base.filter(a =>  a.interview_scheduled_at).sort((a, b) => new Date(b.interview_scheduled_at) - new Date(a.interview_scheduled_at))
-      const withoutDate = base.filter(a => !a.interview_scheduled_at)
-      return [...withDate, ...withoutDate]
+      // Overdue applicants (past the 4-week deadline) float to the top. Within
+      // each group, sort by interview date descending; applicants without one
+      // go to the bottom.
+      const byInterview = arr => {
+        const withDate    = arr.filter(a =>  a.interview_scheduled_at).sort((a, b) => new Date(b.interview_scheduled_at) - new Date(a.interview_scheduled_at))
+        const withoutDate = arr.filter(a => !a.interview_scheduled_at)
+        return [...withDate, ...withoutDate]
+      }
+      const overdue = base.filter(isPastOnboardingDeadline)
+      const current = base.filter(a => !isPastOnboardingDeadline(a))
+      return [...byInterview(overdue), ...byInterview(current)]
     }
     if (stageFilter === 'rejected') {
       // Alphabetical by full name; offloaded rejections are included (name only).
       return [...base, ...offloadedRejected]
         .sort((a, b) => (a.full_name || '').localeCompare(b.full_name || ''))
     }
-    // Default (applied): preserve existing order (created_at desc from DB)
-    return base
+    // Default (applied): most placeable first — applicants whose availability +
+    // interested roles match the most open clinic slots — then newest first.
+    return [...base].sort((x, y) =>
+      countOpenShiftMatches(y, staffingOpenSlots) - countOpenShiftMatches(x, staffingOpenSlots) ||
+      new Date(y.created_at) - new Date(x.created_at)
+    )
   })()
   const stageCounts        = STAGES.reduce((acc, s) => { acc[s] = applicants.filter(a => a.stage === s).length; return acc }, {})
   stageCounts.rejected += offloadedRejected.length
 
-  // ─── Non-missionary, Information Systems, and Communications document validation ────────────────────────────────────
+  // ─── Onboarding document validation ──────────────────────────────────────────
 
-  function getRequiredChecks() {
-    return onboardForm.affiliation === 'missionary' && MISSIONARY_REQUIRED || NON_PATIENT_ROLES.includes(onboardForm.default_role) && NON_PATIENT_ROLES_REQUIRED || DEFAULT_REQUIRED
-  }
-
-  function getMissingRequiredDocs() {
-    const requiredChecks = getRequiredChecks()
-    return requiredChecks.filter(key => {
-      if (!checklist[key]) return true
-      const item = CHECKLIST_ITEMS.find(i => i.key === key)
-      if (item?.urlKey && !checklist[item.urlKey]) return true
-      return false
-    }).map(key => CHECKLIST_ITEMS.find(i => i.key === key)?.label ?? key)
-  }
-
-  const requiredChecks         = getRequiredChecks()
-  const missingRequiredDocs    = getMissingRequiredDocs()
+  const onboardingPrefsSaved  = hasSavedOnboardingPrefs(onboardForm.affiliation, onboardForm.default_role)
+  const requiredChecks         = onboardingPrefsSaved
+    ? getRequiredDocKeys(onboardForm.affiliation, onboardForm.default_role)
+    : []
+  // Required docs with no file uploaded AND not approved. Approving a required
+  // doc is an explicit admin sign-off, so an approved doc never counts as
+  // missing even when nothing is on file.
+  const missingRequiredDocs    = requiredChecks
+    .filter(key => {
+      if (checklist[key]) return false
+      const item = ONBOARDING_DOCS.find(i => i.key === key)
+      return !item?.urlKey || !checklist[item.urlKey]
+    })
+    .map(key => ONBOARDING_DOCS.find(i => i.key === key)?.label ?? key)
+  // Every doc field with a file on file that hasn't been approved — required or
+  // not. Uploaded-but-unapproved is what blocks the waitlist hand-off.
+  const missingApprovalDocs    = ONBOARDING_DOCS
+    .filter(item => item.urlKey && checklist[item.urlKey] && !checklist[item.key])
+    .map(item => item.label)
   const completedRequiredCount = requiredChecks.length - missingRequiredDocs.length
-  const docsComplete           = missingRequiredDocs.length === 0
+  const docsComplete           = missingRequiredDocs.length === 0 && missingApprovalDocs.length === 0
 
   // ─── Shared styles ────────────────────────────────────────────────────────
 
@@ -2856,6 +3683,19 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     )
   }
 
+  // Applied-stage-only pill: how many open clinic slots line up with the
+  // applicant's interested role(s) + shift(s). Renders nothing when there's
+  // no match (or no listed roles).
+  function OpenShiftsBadge({ applicant }) {
+    const n = countOpenShiftMatches(applicant, staffingOpenSlots)
+    if (n === 0) return null
+    return (
+      <span style={{ fontSize: '0.7rem', padding: '0.15rem 0.6rem', borderRadius: '100px', fontWeight: 600, background: C.blue + '18', color: C.blue, border: `1px solid ${C.blue}44`, whiteSpace: 'nowrap' }}>
+        Available For {n} Open Shift{n === 1 ? '' : 's'}
+      </span>
+    )
+  }
+
   function StepDots({ current, total, color }) {
     return (
       <div style={{ display: 'flex', gap: '0.35rem' }}>
@@ -2867,50 +3707,324 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
   }
 
   function SavedBadge() {
-    return savingStep
-      ? <span style={{ fontSize: '0.7rem', color: 'var(--muted)', fontStyle: 'italic' }}>saving…</span>
-      : <span style={{ fontSize: '0.7rem', color: C.light, fontWeight: 600 }}>✓ saved</span>
+    if (savingStep) {
+      return <span style={{ fontSize: '0.7rem', color: 'var(--muted)', fontStyle: 'italic' }}>saving…</span>
+    }
+    if (saveError) {
+      return <span style={{ fontSize: '0.7rem', color: C.danger, fontWeight: 600 }}>not saved</span>
+    }
+    return <span style={{ fontSize: '0.7rem', color: C.light, fontWeight: 600 }}>✓ saved</span>
+  }
+
+  // Shared body for the document rows (onboarding checklist, Recently Added
+  // documents, Recently Added resume). The parent owns the state (which files
+  // are loaded, which item is busy) and passes the per-row callbacks; this
+  // component owns the hidden picker and the shared loading / stale / empty /
+  // file-list UI so those behaviours cannot drift between rows.
+  function AttachmentList({
+    accept,
+    entry,
+    files,
+    busy,
+    uploading,
+    removingName,      // file name being removed, true for "any file", or null
+    clearing,          // a clear/reference removal is in flight for the row
+    onOpen,
+    onRemoveFile,
+    onClearStale,
+    onAttach,
+    footer = null,
+    emptyLabel = 'Stored document is empty — no files inside.',
+    singleFile = false,   // only one file allowed; hide "+ Attach File" once it exists
+  }) {
+    const ref = useRef(null)
+
+    const smallBtn = disabled => ({ padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: disabled ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: disabled ? 0.5 : 1 })
+    const attachBtn = disabled => ({ padding: '0.2rem 0.65rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 600, cursor: disabled ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: disabled ? 0.5 : 1 })
+    const linkStyle = { background: 'none', border: 'none', padding: 0, color: C.blue, textDecoration: 'underline', cursor: 'pointer', fontSize: '0.82rem', fontFamily: 'DM Sans, sans-serif', textAlign: 'left', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
+    const pillStyle = { padding: '0.12rem 0.45rem', borderRadius: '999px', fontSize: '0.62rem', fontWeight: 700, letterSpacing: '0.02em', textTransform: 'uppercase', background: C.blue + '14', color: C.blue, border: `1px solid ${C.blue}44`, whiteSpace: 'nowrap', flexShrink: 0 }
+    const staleRow = { display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginTop: '0.4rem' }}>
+        <input ref={ref}
+               type="file"
+               multiple={!singleFile}
+               accept={accept}
+               style={{ display: 'none' }}
+               onChange={e => {
+                 const picked = Array.from(e.target.files || [])
+                 if (picked.length > 0) onAttach(picked)
+                 e.target.value = ''
+               }}
+        />
+
+        {entry?.loading && <span style={{ fontSize: '0.72rem', color: 'var(--muted)', fontStyle: 'italic' }}>Loading files…</span>}
+
+        {entry?.error && (
+          <div style={staleRow}>
+            {/* The stored object is gone/unreadable. Show a friendly label in the
+                file-name slot (blue like a file name, but not a link) and keep
+                the raw storage error in the tooltip for debugging. */}
+            <span title={entry.error} style={{ fontSize: '0.82rem', color: C.blue, fontFamily: 'DM Sans, sans-serif' }}>Stale File Reference</span>
+            <button type="button" onClick={onClearStale} disabled={busy}
+              title="Clear the reference so you can upload a new file"
+              style={smallBtn(busy)}>
+              {clearing ? 'Clearing...' : 'Remove'}
+            </button>
+          </div>
+        )}
+
+        {/* A stored path with no readable files is an empty document (older
+            clients stored an empty zip when the last file was removed) — say
+            so instead of showing a blank row. */}
+        {entry && !entry.loading && !entry.error && files.length === 0 && (
+          <div style={staleRow}>
+            <span style={{ fontSize: '0.72rem', color: C.danger }}>{emptyLabel}</span>
+            <button type="button" onClick={onClearStale} disabled={busy}
+              title="Clear the empty document so a new file can be attached"
+              style={smallBtn(busy)}>
+              {clearing ? 'Clearing...' : 'Remove'}
+            </button>
+          </div>
+        )}
+
+        {files.map(f => {
+          const removing = removingName === true || removingName === f.name
+          return (
+            <div key={f.name} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <button type="button" onClick={() => onOpen(f.name)} title="Open file" style={linkStyle}>
+                {f.name}
+              </button>
+              <button type="button" onClick={() => onRemoveFile(f.name)} disabled={busy} style={{ ...smallBtn(busy), flexShrink: 0 }}>
+                {removing ? 'Removing...' : 'Remove'}
+              </button>
+              {f.source === 'volunteer' && <span style={pillStyle}>volunteer upload</span>}
+            </div>
+          )
+        })}
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+          {!(singleFile && files.length > 0) && (
+            <button type="button" onClick={() => ref.current?.click()} disabled={busy} style={attachBtn(busy)}>
+              {uploading ? 'Uploading...' : '+ Attach File'}
+            </button>
+          )}
+          {footer}
+        </div>
+      </div>
+    )
   }
 
   function FileRow({ item, applicantId }) {
-    const ref = useRef(null)
-    const has       = !!(checklist[item.urlKey])
-    const uploading = uploadingKey === item.key
     if (!item.bucket || !item.urlKey) return null
-    return (
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.4rem' }}>
-        <input ref={ref}
-               type="file"
-               multiple
-               accept=".pdf,.jpg,.jpeg,.png,.webp,image/*"
-               style={{ display: 'none' }}
-               onChange={e => {
-                 const files = Array.from(e.target.files || [])
-                 if (files.length > 0) {
-                   handleFileUpload(applicantId, item, files);
-                 }
-                 e.target.value = ''
-               }
 
-               }
-        />
-        {has
-          ? <><button onClick={() => openFile(item.bucket, checklist[item.urlKey])} style={{ padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: C.blue + '14', color: C.blue, border: `1px solid ${C.blue}44` }}>View File</button><button onClick={() => ref.current?.click()} style={{ padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }}>Replace</button></>
-          : <button onClick={() => ref.current?.click()} disabled={uploading} style={{ padding: '0.2rem 0.65rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 600, cursor: uploading ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: uploading ? 0.5 : 1 }}>{uploading ? 'Uploading...' : '+ Attach File'}</button>
-        }
-        <span style={{ fontSize: '0.67rem', color: 'var(--muted)', opacity: 0.6, fontFamily: 'DM Mono, monospace' }}>PDF or JPG/PNG</span>
+    const entry   = checklistFiles[item.key]
+    const files   = entry?.files || []
+    const rowBusy = uploadingKey === item.key || removingFile?.itemKey === item.key
+
+    return (
+      <AttachmentList
+        accept=".pdf,.jpg,.jpeg,.png,.webp,image/*"
+        entry={entry}
+        files={files}
+        busy={rowBusy}
+        uploading={uploadingKey === item.key}
+        removingName={removingFile?.itemKey === item.key ? (removingFile?.name || true) : null}
+        clearing={removingFile?.itemKey === item.key}
+        onOpen={name => openChecklistFile(item, name)}
+        onRemoveFile={name => handleRemoveFile(applicantId, item, name)}
+        onClearStale={() => handleClearBrokenFile(applicantId, item)}
+        onAttach={picked => handleFileUpload(applicantId, item, picked)}
+        singleFile={item.key === 'profile_picture'}
+        footer={item.key === 'tb_test' && (
+          <>
+            <span style={{ fontSize: '0.67rem', color: 'var(--muted)', fontFamily: 'DM Sans, sans-serif' }}>Expiration Date:</span>
+            <input
+              type="date"
+              value={onboardForm.tb_exp && onboardForm.tb_exp !== 'N/A' && onboardForm.tb_exp !== 'expired' ? onboardForm.tb_exp : ''}
+              onChange={e => setOnboardForm(f => ({ ...f, tb_exp: e.target.value }))}
+              onBlur={e => saveOnboardProgress(applicantId, { onboard_affil_data: buildAffilData() })}
+              onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }}
+              title="Expiration Date"
+              style={{ width: '140px', padding: '0.25rem 0.55rem', borderRadius: '6px', fontSize: '0.75rem', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--text)', outline: 'none', boxSizing: 'border-box' }}
+            />
+          </>
+        )}
+      />
+    )
+  }
+
+  // Parking pass / confidentiality agreement: the document is a PDF form that
+  // gets filled out in its own modal. The row works like FileRow, except
+  // "+ Attach File" becomes "Fill Out Form" and the per-file "Remove" becomes
+  // "Edit". Once a form has been filled out there is no button row — the
+  // "Edit" button on the saved file is the way back into the form.
+  function FormRow({ item, applicantId, applicantName }) {
+    const path        = checklist[item.urlKey] || null
+    const fileName    = path ? path.split('/').pop() : null
+    const isVolunteer = (checklist.volunteer_uploads || []).includes(item.key)
+
+    const openForm = () => openFormModal(item, applicantId, applicantName)
+
+    const btnStyle = { padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginTop: '0.4rem' }}>
+        {fileName ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <button type="button" onClick={() => openChecklistFile(item, fileName)} title="Open file"
+              style={{ background: 'none', border: 'none', padding: 0, color: C.blue, textDecoration: 'underline', cursor: 'pointer', fontSize: '0.82rem', fontFamily: 'DM Sans, sans-serif', textAlign: 'left', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {fileName}
+            </button>
+            <button type="button" onClick={openForm} style={{ ...btnStyle, flexShrink: 0 }}>
+              Edit
+            </button>
+            {isVolunteer && (
+              <span style={{ padding: '0.12rem 0.45rem', borderRadius: '999px', fontSize: '0.62rem', fontWeight: 700, letterSpacing: '0.02em', textTransform: 'uppercase', background: C.blue + '14', color: C.blue, border: `1px solid ${C.blue}44`, whiteSpace: 'nowrap', flexShrink: 0 }}>volunteer upload</span>
+            )}
+          </div>
+        ) : (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <button type="button" onClick={openForm} style={{ ...btnStyle, fontWeight: 600 }}>
+              Fill Out Form
+            </button>
+          </div>
+        )}
       </div>
+    )
+  }
+
+  // ─── Recently Added rows ──────────────────────────────────────────────────
+  // The completed-volunteer panel shows the same document rows as the
+  // onboarding checklist (one line per file, remove/attach controls), but
+  // without the approval checkbox — approval only applies during onboarding.
+
+  function RecentFileRow({ item, applicantId }) {
+    if (!item.bucket || !item.urlKey) return null
+
+    const entry     = recentFiles[applicantId]?.[item.key]
+    const files     = entry?.files || []
+    const uploadKey = `${applicantId}-${item.key}`
+    const removeMatches = recentRemovingFile?.applicantId === applicantId && recentRemovingFile?.itemKey === item.key
+    const rowBusy   = recentUploadingKey === uploadKey || removeMatches
+
+    return (
+      <AttachmentList
+        accept=".pdf,.jpg,.jpeg,.png,.webp,image/*"
+        entry={entry}
+        files={files}
+        busy={rowBusy}
+        uploading={recentUploadingKey === uploadKey}
+        removingName={removeMatches ? (recentRemovingFile?.name || true) : null}
+        clearing={removeMatches}
+        onOpen={name => openRecentFile(applicantId, item, name)}
+        onRemoveFile={name => handleRecentRemoveFile(applicantId, item, name)}
+        onClearStale={() => handleRecentClearBrokenFile(applicantId, item)}
+        onAttach={picked => handleRecentFileUpload(applicantId, item, picked)}
+      />
+    )
+  }
+
+  // Parking pass / confidentiality agreement on the Recently Added panel: the
+  // saved PDF is listed like any other file, with an "Edit" button instead of
+  // "Remove" and no attach button.
+  function RecentFormRow({ item, applicantId, applicantName }) {
+    const path        = recentChecklist[applicantId]?.[item.urlKey] || null
+    const fileName    = path ? path.split('/').pop() : null
+    const isVolunteer = (recentChecklist[applicantId]?.volunteer_uploads || []).includes(item.key)
+
+    const openForm = () => openFormModal(item, applicantId, applicantName, true)
+
+    const btnStyle = { padding: '0.2rem 0.6rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 500, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginTop: '0.4rem' }}>
+        {fileName ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <button type="button" onClick={() => openRecentFile(applicantId, item, fileName)} title="Open file"
+              style={{ background: 'none', border: 'none', padding: 0, color: C.blue, textDecoration: 'underline', cursor: 'pointer', fontSize: '0.82rem', fontFamily: 'DM Sans, sans-serif', textAlign: 'left', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {fileName}
+            </button>
+            <button type="button" onClick={openForm} style={{ ...btnStyle, flexShrink: 0 }}>
+              Edit
+            </button>
+            {isVolunteer && (
+              <span style={{ padding: '0.12rem 0.45rem', borderRadius: '999px', fontSize: '0.62rem', fontWeight: 700, letterSpacing: '0.02em', textTransform: 'uppercase', background: C.blue + '14', color: C.blue, border: `1px solid ${C.blue}44`, whiteSpace: 'nowrap', flexShrink: 0 }}>volunteer upload</span>
+            )}
+          </div>
+        ) : (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <button type="button" onClick={openForm} style={{ ...btnStyle, fontWeight: 600 }}>
+              Fill Out Form
+            </button>
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  // The resume on the Recently Added panel works exactly like the other
+  // document rows: every file on its own line as a blue underlined link, a
+  // Remove button per file, a "volunteer upload" pill for files the applicant
+  // submitted, and an always-available "+ Attach File" button (the picker
+  // accepts multiple files and merges them with what is already on file).
+  function RecentResumeRow({ applicantId }) {
+    const entry = recentResume[applicantId]
+    const files = entry?.files || []
+    const busyEntry = recentResumeBusy?.applicantId === applicantId ? recentResumeBusy : null
+    const busy = !!busyEntry
+
+    return (
+      <AttachmentList
+        accept=".pdf,.doc,.docx,.txt,.rtf,image/*"
+        entry={entry}
+        files={files}
+        busy={busy}
+        uploading={busyEntry?.action === 'upload'}
+        removingName={busyEntry?.action === 'remove' ? (busyEntry.name || true) : null}
+        clearing={busyEntry?.action === 'clear'}
+        onOpen={name => openRecentResume(applicantId, name)}
+        onRemoveFile={name => handleRecentResumeRemove(applicantId, name)}
+        onClearStale={() => handleRecentClearBrokenResume(applicantId)}
+        onAttach={picked => handleRecentResumeUpload(applicantId, picked)}
+      />
     )
   }
 
   // ─── Validity ─────────────────────────────────────────────────────────────
 
-  function step1Valid() {
+  function getMissingAffiliationRequirements() {
     const a = onboardForm.affiliation
-    if (!a) return false
-    if (a === 'student') return !!(onboardForm.school)
-    if (a === 'intern')  return !!(onboardForm.intern_school && onboardForm.intern_department && onboardForm.advisor_name && onboardForm.advisor_contact)
-    return true
+    if (!a) return ['Affiliation']
+
+    const missing = []
+    if (a === 'missionary') {
+      if (!onboardForm.sma_name?.trim()) missing.push('SMA Name')
+      if (!onboardForm.sma_contact?.trim()) missing.push('SMA Contact')
+    }
+    if (a === 'student' && !onboardForm.school) {
+      missing.push('School')
+    }
+    if (a === 'intern') {
+      if (!onboardForm.intern_school) missing.push('Intern School')
+      if (!onboardForm.intern_department) missing.push('Intern Department')
+      if (!onboardForm.advisor_name) missing.push('Advisor Name')
+      if (!onboardForm.advisor_contact) missing.push('Advisor Contact')
+    }
+    return missing
+  }
+
+  function getMissingOnboardingRequirements() {
+    return [
+      ...getMissingAffiliationRequirements(),
+      ...(onboardForm.default_role ? [] : ['Default Position']),
+      ...missingRequiredDocs,
+    ]
+  }
+
+  function step1Valid() {
+    return getMissingAffiliationRequirements().length === 0
   }
   const step2Valid    = !!onboardForm.default_role
   const allStepsValid = step1Valid() && step2Valid && docsComplete
@@ -3036,9 +4150,9 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
               {movingStage ? 'Creating...' : 'Create Profile & Send Email'}
             </button>
             <button
-                onClick={() => confirmCreateAtInterview(true)}
-                disabled={!canConfirm || movingStage}
-                style={solidBtn(C.muted, !canConfirm || movingStage)}
+              onClick={() => confirmCreateAtInterview(true)}
+              disabled={!canConfirm || movingStage}
+              style={solidBtn(C.muted, !canConfirm || movingStage)}
             >
               {movingStage ? 'Creating...' : 'Create Profile Silently'}
             </button>
@@ -3129,83 +4243,43 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     )
   }
 
-  // ─── Parking pass modal helpers ───────────────────────────────────────────
+  // ─── Onboarding form document modal helpers ───────────────────────────────
 
-  function openParkingPassModal(applicantId, applicantName, isRecent = false) {
-    setParkingPassModal({ applicantId, applicantName, isRecent })
-    setParkingPassSaving(false)
+  function openFormModal(item, applicantId, applicantName, isRecent = false) {
+    setFormModal({ itemKey: item.key, applicantId, applicantName, isRecent })
+    setFormSaving(false)
   }
 
-  function ParkingPassModal() {
-    if (!parkingPassModal) return null
-    const { applicantName } = parkingPassModal
+  function OnboardingFormModal() {
+    if (!formModal) return null
+    const item = ONBOARDING_FORM_DOCS.find(d => d.key === formModal.itemKey)
+    if (!item) return null
+    const { applicantName } = formModal
     const today  = new Date().toISOString().slice(0, 10)
     const params = new URLSearchParams({ name: applicantName || '', date: today })
-    const src    = `/parking_pass.html?${params.toString()}`
+    const src    = `/${item.formPage}?${params.toString()}`
 
     return (
       <div
         style={{ position: 'fixed', inset: 0, zIndex: 200, background: 'rgba(2,30,55,0.55)', backdropFilter: 'blur(3px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1.5rem' }}
-        onClick={e => { if (e.target === e.currentTarget) setParkingPassModal(null) }}
+        onClick={e => { if (e.target === e.currentTarget) setFormModal(null) }}
       >
-        <div style={{ background: 'var(--surface)', borderRadius: '14px', border: '1px solid var(--border)', boxShadow: '0 8px 48px rgba(2,65,107,0.22)', width: '100%', maxWidth: 600, maxHeight: '92vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+        <div style={{ background: 'var(--surface)', borderRadius: '14px', border: '1px solid var(--border)', boxShadow: '0 8px 48px rgba(2,65,107,0.22)', width: '100%', maxWidth: item.formWidth || 760, maxHeight: '92vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.85rem 1.25rem', borderBottom: '1px solid var(--border)', background: 'var(--bg)' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-              <span style={{ fontSize: '0.82rem', fontWeight: 700, color: C.primary, fontFamily: 'DM Sans, sans-serif', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Parking Pass</span>
+              <span style={{ fontSize: '0.82rem', fontWeight: 700, color: C.primary, fontFamily: 'DM Sans, sans-serif', textTransform: 'uppercase', letterSpacing: '0.06em' }}>{item.label}</span>
               {applicantName && <span style={{ fontSize: '0.82rem', color: 'var(--muted)', fontFamily: 'DM Sans, sans-serif' }}>— {applicantName}</span>}
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-              {parkingPassSaving && <span style={{ fontSize: '0.78rem', color: C.blue, fontStyle: 'italic', fontFamily: 'DM Sans, sans-serif' }}>Saving PDF…</span>}
-              <button onClick={() => setParkingPassModal(null)} style={{ background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: '1.2rem', lineHeight: 1, padding: '0.1rem 0.3rem' }} title="Close">×</button>
+              {formSaving && <span style={{ fontSize: '0.78rem', color: C.blue, fontStyle: 'italic', fontFamily: 'DM Sans, sans-serif' }}>Saving PDF…</span>}
+              <button onClick={() => setFormModal(null)} style={{ background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: '1.2rem', lineHeight: 1, padding: '0.1rem 0.3rem' }} title="Close">×</button>
             </div>
           </div>
           <iframe
-            ref={parkingPassIframeRef}
+            ref={formIframeRef}
             src={src}
-            title="Volunteer Parking Pass"
-            style={{ flex: 1, border: 'none', minHeight: 580, background: '#f9fafb' }}
-            sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-          />
-        </div>
-      </div>
-    )
-  }
-
-  // ─── Confidentiality agreement modal helpers ──────────────────────────────
-
-  function openConfidentialityModal(applicantId, applicantName, isRecent = false) {
-    setConfidentialityModal({ applicantId, applicantName, isRecent })
-    setConfidentialitySaving(false)
-  }
-
-  function ConfidentialityModal() {
-    if (!confidentialityModal) return null
-    const { applicantName } = confidentialityModal
-    const today  = new Date().toISOString().slice(0, 10)
-    const params = new URLSearchParams({ name: applicantName || '', date: today })
-    const src    = `/confidentiality_agreement.html?${params.toString()}`
-
-    return (
-      <div
-        style={{ position: 'fixed', inset: 0, zIndex: 200, background: 'rgba(2,30,55,0.55)', backdropFilter: 'blur(3px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1.5rem' }}
-        onClick={e => { if (e.target === e.currentTarget) setConfidentialityModal(null) }}
-      >
-        <div style={{ background: 'var(--surface)', borderRadius: '14px', border: '1px solid var(--border)', boxShadow: '0 8px 48px rgba(2,65,107,0.22)', width: '100%', maxWidth: 760, maxHeight: '92vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.85rem 1.25rem', borderBottom: '1px solid var(--border)', background: 'var(--bg)' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-              <span style={{ fontSize: '0.82rem', fontWeight: 700, color: C.primary, fontFamily: 'DM Sans, sans-serif', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Confidentiality Agreement</span>
-              {applicantName && <span style={{ fontSize: '0.82rem', color: 'var(--muted)', fontFamily: 'DM Sans, sans-serif' }}>— {applicantName}</span>}
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-              {confidentialitySaving && <span style={{ fontSize: '0.78rem', color: C.blue, fontStyle: 'italic', fontFamily: 'DM Sans, sans-serif' }}>Saving PDF…</span>}
-              <button onClick={() => setConfidentialityModal(null)} style={{ background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: '1.2rem', lineHeight: 1, padding: '0.1rem 0.3rem' }} title="Close">×</button>
-            </div>
-          </div>
-          <iframe
-            ref={confidentialityIframeRef}
-            src={src}
-            title="Volunteer & Student Confidentiality Agreement"
-            style={{ flex: 1, border: 'none', minHeight: 680, background: '#f9fafb' }}
+            title={item.label}
+            style={{ flex: 1, border: 'none', minHeight: item.key === 'parking_pass' ? 580 : 680, background: '#f9fafb' }}
             sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
           />
         </div>
@@ -3333,7 +4407,10 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
           const cl           = recentChecklist[a.id] || {}
           const isOffloading = offloadingId === a.id
           const isExpanded   = expandedId === a.id
-          const fileCount    = FILE_CHECKLIST_ITEMS.filter(i => cl[i.urlKey]).length
+          // One document per stored checklist file plus the resume, which lives
+          // on the application row rather than the checklist.
+          const docCount     = ONBOARDING_FILE_DOCS.filter(i => cl[i.urlKey]).length + (a.resume_url ? 1 : 0)
+          const docTotal     = ONBOARDING_FILE_DOCS.length + 1
 
           return (
             <div key={a.id} style={{ background: 'var(--surface)', border: `1px solid ${isExpanded ? C.blue + '55' : 'var(--border)'}`, borderRadius: '12px', overflow: 'hidden', transition: 'border-color 0.2s' }}>
@@ -3341,38 +4418,21 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
               {/* ── Card header row ── */}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem', padding: '1rem 1.25rem' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
-                  {/* Profile photo upload */}
+                  {/* Profile photo — opens the volunteer's profile */}
                   {(() => {
-                    const photoUrl    = recentPhotoUrls[a.id] || null
-                    const isUploading = recentPhotoUploading === a.id
-                    const inputId     = `recent-photo-${a.id}`
+                    const photoUrl   = failedPhotoIds[a.id] ? null : (recentPhotoUrls[a.id] || null)
+                    const hasProfile = !!a.volunteer_id
                     return (
-                      <>
-                        <div
-                          onClick={() => { if (!isUploading) document.getElementById(inputId)?.click() }}
-                          title={photoUrl ? 'Click to replace photo' : 'Click to upload photo'}
-                          style={{ position: 'relative', width: 38, height: 38, borderRadius: '50%', background: C.primary + '22', border: `2px solid ${C.blue}55`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '1rem', color: C.blue, overflow: 'hidden', cursor: 'pointer', flexShrink: 0 }}
-                        >
-                          {isUploading
-                            ? <span style={{ fontSize: '0.6rem', color: 'var(--muted)' }}>…</span>
-                            : photoUrl
-                              ? <img src={photoUrl} alt={a.full_name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                              : <span>{a.full_name?.charAt(0)}</span>
-                          }
-                          {photoUrl && !isUploading && (
-                            <div style={{ position: 'absolute', bottom: 0, right: 0, width: 14, height: 14, borderRadius: '50%', background: C.blue, display: 'flex', alignItems: 'center', justifyContent: 'center', border: '2px solid var(--surface)' }}>
-                              <span style={{ fontSize: '0.45rem', color: '#fff' }}>✎</span>
-                            </div>
-                          )}
-                        </div>
-                        <input
-                          id={inputId}
-                          type="file"
-                          accept="image/*"
-                          style={{ display: 'none' }}
-                          onChange={e => { const f = e.target.files?.[0]; if (f) handleRecentPhotoUpload(a.id, f); e.target.value = '' }}
-                        />
-                      </>
+                      <div
+                        onClick={() => { if (hasProfile) onOpenVolunteer?.(a.volunteer_id) }}
+                        title={hasProfile ? 'View profile' : 'No profile yet'}
+                        style={{ position: 'relative', width: 38, height: 38, borderRadius: '50%', background: C.primary + '22', border: `2px solid ${C.blue}55`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '1rem', color: C.blue, overflow: 'hidden', cursor: hasProfile ? 'pointer' : 'default', flexShrink: 0 }}
+                      >
+                        {photoUrl
+                          ? <img src={photoUrl} alt={a.full_name} onError={() => setFailedPhotoIds(prev => ({ ...prev, [a.id]: true }))} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                          : <span>{a.full_name?.charAt(0)}</span>
+                        }
+                      </div>
                     )
                   })()}
                   <div>
@@ -3380,7 +4440,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.15rem', flexWrap: 'wrap' }}>
                       <p style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>{a.email}</p>
                       <span style={{ fontSize: '0.7rem', padding: '0.1rem 0.5rem', borderRadius: '100px', background: C.blue + '14', color: C.blue, border: `1px solid ${C.blue}33`, fontWeight: 600 }}>Active</span>
-                      <span style={{ fontSize: '0.7rem', color: 'var(--muted)', fontFamily: 'DM Mono, monospace' }}>{fileCount} / {FILE_CHECKLIST_ITEMS.length} files</span>
+                      <span style={{ fontSize: '0.7rem', color: 'var(--muted)', fontFamily: 'DM Mono, monospace' }}>{docCount} / {docTotal} documents</span>
                     </div>
                   </div>
                 </div>
@@ -3390,7 +4450,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
                     onClick={() => setExpandedId(isExpanded ? null : a.id)}
                     style={{ padding: '0.35rem 0.85rem', borderRadius: '7px', fontSize: '0.75rem', fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: isExpanded ? C.blue + '20' : C.primary + '12', color: C.blue, border: `1px solid ${C.blue}44` }}
                   >
-                    {isExpanded ? '▲ Hide Files' : `▼ View Files (${fileCount})`}
+                    {isExpanded ? '▲ Hide Documents' : `▼ View Documents (${docCount})`}
                   </button>
                   <button
                     onClick={() => handleOffload(a)}
@@ -3413,101 +4473,31 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
 
                     {/* Resume */}
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.65rem 0.9rem', borderRadius: '8px', background: a.resume_url ? C.blue + '0a' : 'var(--bg)', border: `1px solid ${a.resume_url ? C.blue + '44' : 'var(--border)'}`, gap: '0.75rem', flexWrap: 'wrap' }}>
+                    <div style={{ padding: '0.65rem 0.9rem', borderRadius: '8px', background: 'var(--bg)', border: '1px solid var(--border)' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flex: 1, minWidth: 0 }}>
-                        <div style={{ width: 18, height: 18, borderRadius: '4px', flexShrink: 0, background: a.resume_url ? C.blue : 'transparent', border: `2px solid ${a.resume_url ? C.blue : 'var(--border)'}`, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                          {a.resume_url && <svg width="10" height="8" viewBox="0 0 10 8" fill="none"><path d="M1 4L3.5 6.5L9 1" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>}
-                        </div>
-                        <span style={{ fontSize: '0.85rem', fontWeight: a.resume_url ? 600 : 400, color: a.resume_url ? 'var(--text)' : 'var(--muted)' }}>
+                        <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text)' }}>
                           Resume
                           <span style={{ fontSize: '0.7rem', color: 'var(--muted)', fontWeight: 400, marginLeft: '0.35rem' }}>(submitted with application)</span>
                         </span>
-                        {a.resume_url && <span style={{ fontSize: '0.7rem', color: C.light, fontWeight: 600, flexShrink: 0 }}>Uploaded</span>}
                       </div>
-                      <div style={{ display: 'flex', gap: '0.35rem', flexShrink: 0 }}>
-                        {a.resume_url
-                          ? <button onClick={() => openResume(a.resume_url)} style={{ padding: '0.25rem 0.65rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: C.blue + '14', color: C.blue, border: `1px solid ${C.blue}44` }}>View ↗</button>
-                          : <span style={{ fontSize: '0.72rem', color: 'var(--muted)', fontStyle: 'italic' }}>None submitted</span>
-                        }
-                      </div>
+                      <RecentResumeRow applicantId={a.id} />
                     </div>
 
-                    {FILE_CHECKLIST_ITEMS.map(item => {
-
-                      if (item.key === 'confidentiality_agreement') {
-                        const hasPdf = !!(cl[item.urlKey])
-                        return (
-                          <div key={item.key} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.65rem 0.9rem', borderRadius: '8px', background: hasPdf ? C.blue + '0a' : 'var(--bg)', border: `1px solid ${hasPdf ? C.blue + '44' : 'var(--border)'}`, gap: '0.75rem', flexWrap: 'wrap' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flex: 1, minWidth: 0 }}>
-                              <div style={{ width: 18, height: 18, borderRadius: '4px', flexShrink: 0, background: hasPdf ? C.blue : 'transparent', border: `2px solid ${hasPdf ? C.blue : 'var(--border)'}`, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                {hasPdf && <svg width="10" height="8" viewBox="0 0 10 8" fill="none"><path d="M1 4L3.5 6.5L9 1" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>}
-                              </div>
-                              <span style={{ fontSize: '0.85rem', fontWeight: hasPdf ? 600 : 400, color: hasPdf ? 'var(--text)' : 'var(--muted)' }}>Confidentiality Agreement</span>
-                              {hasPdf && <span style={{ fontSize: '0.7rem', color: C.light, fontWeight: 600, flexShrink: 0 }}>PDF saved</span>}
-                            </div>
-                            <div style={{ display: 'flex', gap: '0.35rem', flexShrink: 0 }}>
-                              {hasPdf && <button onClick={() => openFile('onboarding-confidentiality', cl[item.urlKey])} style={{ padding: '0.25rem 0.65rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: C.blue + '14', color: C.blue, border: `1px solid ${C.blue}44` }}>View ↗</button>}
-                              <button onClick={() => openConfidentialityModal(a.id, a.full_name, true)} style={{ padding: '0.25rem 0.65rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }}>{hasPdf ? 'Re-sign' : '+ Fill Out Agreement'}</button>
-                            </div>
-                          </div>
-                        )
-                      }
-
-                      if (item.key === 'parking_pass') {
-                        const hasPdf = !!(cl[item.urlKey])
-                        return (
-                          <div key={item.key} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.65rem 0.9rem', borderRadius: '8px', background: hasPdf ? C.blue + '0a' : 'var(--bg)', border: `1px solid ${hasPdf ? C.blue + '44' : 'var(--border)'}`, gap: '0.75rem', flexWrap: 'wrap' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flex: 1, minWidth: 0 }}>
-                              <div style={{ width: 18, height: 18, borderRadius: '4px', flexShrink: 0, background: hasPdf ? C.blue : 'transparent', border: `2px solid ${hasPdf ? C.blue : 'var(--border)'}`, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                {hasPdf && <svg width="10" height="8" viewBox="0 0 10 8" fill="none"><path d="M1 4L3.5 6.5L9 1" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>}
-                              </div>
-                              <span style={{ fontSize: '0.85rem', fontWeight: hasPdf ? 600 : 400, color: hasPdf ? 'var(--text)' : 'var(--muted)' }}>Parking Pass</span>
-                              {hasPdf && <span style={{ fontSize: '0.7rem', color: C.light, fontWeight: 600, flexShrink: 0 }}>PDF saved</span>}
-                            </div>
-                            <div style={{ display: 'flex', gap: '0.35rem', flexShrink: 0 }}>
-                              {hasPdf && <button onClick={() => openFile('onboarding-parking-passes', cl[item.urlKey])} style={{ padding: '0.25rem 0.65rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: C.blue + '14', color: C.blue, border: `1px solid ${C.blue}44` }}>View ↗</button>}
-                              <button onClick={() => openParkingPassModal(a.id, a.full_name, true)} style={{ padding: '0.25rem 0.65rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }}>{hasPdf ? 'Re-issue' : '+ Fill Out Pass'}</button>
-                            </div>
-                          </div>
-                        )
-                      }
-
-                      const hasFile     = !!(cl[item.urlKey])
-                      const uploadKey   = `${a.id}-${item.key}`
-                      const isUploading = recentUploadingKey === uploadKey
-                      const ref         = useRef(null)
+                    {ONBOARDING_FILE_DOCS.map(item => {
+                      const isForm = ONBOARDING_FORM_DOC_KEYS.has(item.key)
 
                       return (
-                        <div key={item.key} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.65rem 0.9rem', borderRadius: '8px', background: hasFile ? C.blue + '0a' : 'var(--bg)', border: `1px solid ${hasFile ? C.blue + '44' : 'var(--border)'}`, gap: '0.75rem', flexWrap: 'wrap' }}>
+                        <div key={item.key} style={{ padding: '0.65rem 0.9rem', borderRadius: '8px', background: 'var(--bg)', border: '1px solid var(--border)' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flex: 1, minWidth: 0 }}>
-                            <div style={{ width: 18, height: 18, borderRadius: '4px', flexShrink: 0, background: hasFile ? C.blue : 'transparent', border: `2px solid ${hasFile ? C.blue : 'var(--border)'}`, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                              {hasFile && <svg width="10" height="8" viewBox="0 0 10 8" fill="none"><path d="M1 4L3.5 6.5L9 1" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>}
-                            </div>
-                            <span style={{ fontSize: '0.85rem', fontWeight: hasFile ? 600 : 400, color: hasFile ? 'var(--text)' : 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {item.label}
                             </span>
-                            {hasFile && <span style={{ fontSize: '0.7rem', color: C.light, fontWeight: 600, flexShrink: 0 }}>Uploaded</span>}
                           </div>
-                          <input ref={ref}
-                                 type="file"
-                                 multiple
-                                 accept=".pdf,.jpg,.jpeg,.png,.webp,image/*"
-                                 style={{ display: 'none' }}
-                                 onChange={e => {
-                                   const files = Array.from(e.target.files || []);
-
-                                   if (files.length > 0)
-                                     handleRecentFileUpload(a.id, item, files);
-                                   e.target.value = ''
-                                 }
-                                }
-                          />
-                          <div style={{ display: 'flex', gap: '0.35rem', flexShrink: 0 }}>
-                            {hasFile && <button onClick={() => openFile(item.bucket, cl[item.urlKey])} style={{ padding: '0.25rem 0.65rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: C.blue + '14', color: C.blue, border: `1px solid ${C.blue}44` }}>View ↗</button>}
-                            <button onClick={() => ref.current?.click()} disabled={isUploading} style={{ padding: '0.25rem 0.65rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 600, cursor: isUploading ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', opacity: isUploading ? 0.5 : 1 }}>
-                              {isUploading ? 'Uploading...' : hasFile ? 'Replace' : '+ Upload'}
-                            </button>
-                          </div>
+                          {isForm ? (
+                            <RecentFormRow item={item} applicantId={a.id} applicantName={a.full_name} />
+                          ) : (
+                            <RecentFileRow item={item} applicantId={a.id} />
+                          )}
                         </div>
                       )
                     })}
@@ -3527,9 +4517,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
     const isApplied    = applicant.stage === 'applied'
     const isInterview  = applicant.stage === 'interview'
     const isOnboarding = applicant.stage === 'onboarding'
-    const isTraining   = applicant.stage === 'training'
     const isRejected   = applicant.stage === 'rejected'
-    const trainingDraft = isTraining ? getTrainingDraft(applicant) : null
 
     const schoolProgram = [applicant.school, applicant.program].filter(Boolean).join(' — ')
     const languagesStr  = joinWithOther(applicant.languages_spoken, applicant.languages_other)
@@ -3563,8 +4551,9 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
       { label: 'Reference 2',          value: ref2Str },
     ].filter(f => f.value)
 
-    const checklistCount    = CHECKLIST_ITEMS.filter(i => checklist[i.key]).length
+    const checklistCount    = ONBOARDING_DOCS.filter(i => checklist[i.key]).length
     const s1 = step1Valid()
+    const openShiftLines = isApplied ? getOpenShiftLines(applicant, staffingOpenSlots) : []
 
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
@@ -3572,35 +4561,26 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
         {/* Header */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-            {/* Profile photo — click to upload or replace */}
+            {/* Profile photo — opens the volunteer's profile when one exists */}
             <div
-              onClick={() => { if (!uploadingApplicantPhoto) applicantPhotoInputRef.current?.click() }}
-              title={applicantPhotoUrl ? 'Click to replace photo' : 'Click to upload photo'}
-              style={{ position: 'relative', width: 48, height: 48, borderRadius: '50%', background: C.primary + '18', border: `2px solid ${C.blue}`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '1.2rem', color: C.blue, overflow: 'hidden', cursor: 'pointer', flexShrink: 0 }}
+              onClick={() => { if (applicant.volunteer_id) onOpenVolunteer?.(applicant.volunteer_id) }}
+              title={applicant.volunteer_id ? 'View profile' : 'No profile yet'}
+              style={{ position: 'relative', width: 48, height: 48, borderRadius: '50%', background: C.primary + '18', border: `2px solid ${C.blue}`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '1.2rem', color: C.blue, overflow: 'hidden', cursor: applicant.volunteer_id ? 'pointer' : 'default', flexShrink: 0 }}
             >
-              {uploadingApplicantPhoto
-                ? <span style={{ fontSize: '0.65rem', color: 'var(--muted)' }}>…</span>
-                : applicantPhotoUrl
-                  ? <img src={applicantPhotoUrl} alt={applicant.full_name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                  : <span>{applicant.full_name?.charAt(0)}</span>
+              {applicantPhotoUrl
+                ? <img src={applicantPhotoUrl} alt={applicant.full_name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                : <span>{applicant.full_name?.charAt(0)}</span>
               }
-              {applicantPhotoUrl && !uploadingApplicantPhoto && (
-                <div style={{ position: 'absolute', bottom: 0, right: 0, width: 16, height: 16, borderRadius: '50%', background: C.blue, display: 'flex', alignItems: 'center', justifyContent: 'center', border: '2px solid var(--surface)', cursor: 'pointer' }}>
-                  <span style={{ fontSize: '0.5rem', color: '#fff' }}>✎</span>
-                </div>
-              )}
             </div>
-            <input
-              ref={applicantPhotoInputRef}
-              type="file"
-              accept="image/*"
-              style={{ display: 'none' }}
-              onChange={e => { const f = e.target.files?.[0]; if (f) handleApplicantPhotoUpload(f); e.target.value = '' }}
-            />
             <div>
               <h3 style={{ fontWeight: 600, fontSize: '1.1rem' }}>{applicant.full_name}</h3>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.2rem' }}>
                 <StagePill stage={applicant.stage} />
+                {isPastOnboardingDeadline(applicant) && (
+                  <span style={{ fontSize: '0.68rem', padding: '0.15rem 0.6rem', borderRadius: '100px', fontWeight: 600, background: 'rgba(220,38,38,0.10)', color: '#dc2626', border: '1px solid rgba(220,38,38,0.35)', whiteSpace: 'nowrap' }}>
+                    Past Deadline (4 Weeks)
+                  </span>
+                )}
                 <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>Applied {applicant.created_at ? new Date(applicant.created_at).toLocaleDateString() : '—'}</span>
               </div>
             </div>
@@ -3622,6 +4602,26 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
           }
         </div>
 
+        {/* Open Shifts — Applied stage; each interested role with the open
+            shifts the applicant is available for */}
+        {isApplied && openShiftLines.length > 0 && (
+          <div style={{ ...card, padding: '1rem 1.25rem' }}>
+            <p style={secLabel}>Open Shifts</p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+              {openShiftLines.map(({ role, labels }) => (
+                <div key={role} style={{ padding: '0.65rem 0.9rem', background: 'var(--bg)', borderRadius: '8px', border: '1px solid var(--border)' }}>
+                  <p style={{ fontSize: '0.88rem', lineHeight: 1.5 }}>
+                    <span style={{ fontWeight: 600 }}>{role}: </span>
+                    <span style={labels.length ? { color: 'var(--text)' } : { color: 'var(--muted)', fontStyle: 'italic' }}>
+                      {labels.length ? labels.join(', ') : 'none'}
+                    </span>
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Preparedness — Applied stage; breakdown opens on click */}
         {isApplied && <PreparednessPanel key={applicant.id} applicant={applicant} card={card} secLabel={secLabel} />}
 
@@ -3630,10 +4630,10 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
           <div style={{ ...card, padding: '1rem 1.25rem', borderColor: C.warn + '55', background: C.warn + '06' }}>
             <p style={{ ...secLabel, color: C.warn }}>Review</p>
             <p style={{ fontSize: '0.85rem', color: 'var(--muted)', marginBottom: '1rem', lineHeight: 1.5 }}>Review this application and decide whether to schedule an interview or reject it.</p>
-            <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
-              <button onClick={() => moveToStage(applicant, 'interview')} disabled={movingStage} style={outlineBtn(C.warn)}>Move to Interview</button>
-              <button onClick={() => moveToStage(applicant, 'interview', {silent: true})} disabled={movingStage} style={outlineBtn(C.muted)}>Move to Interview (Silent)</button>
+            <div style={{ marginTop: '1.25rem', paddingTop: '1rem', borderTop: `1px solid ${C.warn}22`, display: 'flex', gap: '0.75rem', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
               <button onClick={() => openRejectModal(applicant)} disabled={movingStage} style={outlineBtn(C.danger)}>Reject Application</button>
+              <button onClick={() => moveToStage(applicant, 'interview')} disabled={movingStage} style={solidBtn(C.warn, movingStage)}>Move to Interview</button>
+              <button onClick={() => moveToStage(applicant, 'interview', { silent: true })} disabled={movingStage} style={outlineBtn(C.muted)}>Move to Interview (Silent)</button>
             </div>
           </div>
         )}
@@ -3658,11 +4658,11 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
               </div>
             )}
 
-            <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
-              <button onClick={() => openAffiliationModal(applicant)} disabled={movingStage || !applicant.interview_scheduled_at} style={outlineBtn(applicant.interview_scheduled_at ? C.blue : C.muted)}>
+            <div style={{ marginTop: '1.25rem', paddingTop: '1rem', borderTop: `1px solid ${C.warn}22`, display: 'flex', gap: '0.75rem', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+              <button onClick={() => openRejectModal(applicant)} disabled={movingStage} style={outlineBtn(C.danger)}>Reject Application</button>
+              <button onClick={() => openAffiliationModal(applicant)} disabled={movingStage || !applicant.interview_scheduled_at} style={solidBtn(C.blue, movingStage || !applicant.interview_scheduled_at)}>
                 Create Volunteer Profile
               </button>
-              <button onClick={() => openRejectModal(applicant)} disabled={movingStage} style={outlineBtn(C.danger)}>Reject Application</button>
             </div>
           </div>
         )}
@@ -3685,7 +4685,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
                 { n: 2, label: 'Position',     valid: step2Valid },
                 { n: 3, label: 'Checklist',    valid: checklistCount > 0 },
               ].map(({ n, label, valid }) => (
-                <button key={n} onClick={() => setOnboardStep(n)} style={{ padding: '0.35rem 0.85rem', borderRadius: '8px', fontSize: '0.78rem', fontWeight: onboardStep === n ? 700 : 500, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', border: `1px solid ${onboardStep === n ? C.blue : valid ? C.blue + '44' : 'var(--border)'}`, background: onboardStep === n ? C.blue + '18' : 'var(--bg)', color: onboardStep === n ? C.blue : valid ? C.blue : 'var(--muted)' }}>
+                <button key={n} onClick={() => handleOnboardTabSwitch(applicant.id, n)} style={{ padding: '0.35rem 0.85rem', borderRadius: '8px', fontSize: '0.78rem', fontWeight: onboardStep === n ? 700 : 500, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', border: `1px solid ${onboardStep === n ? C.blue : valid ? C.blue + '44' : 'var(--border)'}`, background: onboardStep === n ? C.blue + '18' : 'var(--bg)', color: onboardStep === n ? C.blue : valid ? C.blue : 'var(--muted)' }}>
                   {valid && onboardStep !== n ? `${label} ✓` : label}
                 </button>
               ))}
@@ -3700,7 +4700,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
                 </div>
                 {onboardForm.affiliation && <AffiliationExtras onboardForm={onboardForm} setOnboardForm={setOnboardForm} labelStyle={labelStyle} inputStyle={inputStyle} secLabel={secLabel} />}
                 <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                  <button onClick={async () => { await saveOnboardProgress(applicant.id, { onboard_affiliation: onboardForm.affiliation, onboard_affil_data: buildAffilData() }); setOnboardStep(2) }} disabled={!s1} style={solidBtn(C.blue, !s1)}>Save &amp; Next</button>
+                  <button onClick={async () => { const ok = await saveOnboardProgress(applicant.id, { onboard_affiliation: onboardForm.affiliation, onboard_affil_data: buildAffilData() }); if (ok) setOnboardStep(2) }} disabled={!onboardForm.affiliation || savingStep} style={solidBtn(C.blue, !onboardForm.affiliation || savingStep)}>Save &amp; Next</button>
                 </div>
               </div>
             )}
@@ -3725,8 +4725,8 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
                   })}
                 </div>
                 <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end' }}>
-                  <button onClick={() => setOnboardStep(1)} style={ghostBtn()}>Back</button>
-                  <button onClick={async () => { await saveOnboardProgress(applicant.id, { onboard_default_role: onboardForm.default_role || null }); setOnboardStep(3) }} disabled={!step2Valid} style={solidBtn(C.blue, !step2Valid)}>Save &amp; Next</button>
+                  <button onClick={() => handleOnboardTabSwitch(applicant.id, 1)} style={ghostBtn()}>Back</button>
+                  <button onClick={async () => { const ok = await saveOnboardProgress(applicant.id, { onboard_default_role: onboardForm.default_role || null }); if (ok) setOnboardStep(3) }} disabled={!step2Valid || savingStep} style={solidBtn(C.blue, !step2Valid || savingStep)}>Save &amp; Next</button>
                 </div>
               </div>
             )}
@@ -3736,46 +4736,58 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
               <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                   <p style={{ fontSize: '0.95rem', fontWeight: 600 }}>Onboarding Checklist</p>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                    <span style={{ fontSize: '0.78rem', color: 'var(--muted)', fontFamily: 'DM Mono, monospace' }}>{completedRequiredCount} / {requiredChecks.length} Required Complete</span>
-                  </div>
+                  {onboardingPrefsSaved && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                      <span style={{ fontSize: '0.78rem', color: 'var(--muted)', fontFamily: 'DM Mono, monospace' }}>{completedRequiredCount} / {requiredChecks.length} Required Complete</span>
+                    </div>
+                  )}
                 </div>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-                  {CHECKLIST_ITEMS
-                    .filter(item => item.key !== 'parking_pass' && item.key !== 'confidentiality_agreement')
-                    .map(item => {
+                  {ONBOARDING_DOCS.map(item => {
                       const checked = checklist[item.key]
+                      const isRequired = requiredChecks.includes(item.key)
                       return (
                         <div key={item.key} style={{ padding: '0.85rem 1rem', borderRadius: '10px', border: `1px solid ${checked ? C.blue + '55' : 'var(--border)'}`, background: checked ? C.blue + '08' : 'var(--bg)', transition: 'all 0.15s' }}>
                           <div onClick={() => !savingChecklist && toggleChecklistItem(applicant.id, item.key, !checked)} style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', cursor: 'pointer' }}>
+                            <span style={{ fontSize: '0.68rem', color: 'var(--muted)', fontWeight: 600 }}>Approve:</span>
                             <div style={{ width: 20, height: 20, borderRadius: '5px', flexShrink: 0, border: `2px solid ${checked ? C.blue : 'var(--border)'}`, background: checked ? C.blue : 'transparent', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.15s' }}>
                               {checked && <svg width="11" height="9" viewBox="0 0 11 9" fill="none"><path d="M1 4L4 7L10 1" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>}
                             </div>
                             <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                              <span style={{ fontSize: '0.9rem', fontWeight: checked ? 600 : 400, color: checked ? 'var(--text)' : 'var(--muted)', transition: 'color 0.15s' }}>{item.label}</span>
+                              <span style={{ fontSize: '0.9rem', fontWeight: checked ? 600 : 400, color: checked ? 'var(--text)' : 'var(--muted)', transition: 'color 0.15s' }}>
+                                {item.label}
+                                {isRequired && <span style={{ color: C.blue, fontWeight: 700 }}> *</span>}
+                              </span>
                             </div>
                             {checked && <span style={{ fontSize: '0.72rem', color: C.blue, fontWeight: 600, flexShrink: 0 }}>Complete</span>}
                           </div>
-                          {item.bucket && <FileRow item={item} applicantId={applicant.id} />}
+                          {item.bucket && (ONBOARDING_FORM_DOC_KEYS.has(item.key)
+                            ? <FormRow item={item} applicantId={applicant.id} applicantName={applicant.full_name} />
+                            : <FileRow item={item} applicantId={applicant.id} />)}
                         </div>
                       )
                     })
                   }
                 </div>
 
-                {onboardForm.affiliation && missingRequiredDocs.length > 0 && (
+                {(missingRequiredDocs.length > 0 || missingApprovalDocs.length > 0) && (
                   <div style={{ padding: '0.75rem 1rem', borderRadius: '8px', background: C.danger + '08', border: `1px solid ${C.danger}44`, fontSize: '0.83rem', color: C.danger, fontWeight: 500, lineHeight: 1.6 }}>
-                    <span style={{ fontWeight: 700 }}>Cannot move to training yet.</span>{' '}
-                    Missing: <span style={{ fontWeight: 700 }}>{missingRequiredDocs.join(', ')}</span>.
+                    {missingRequiredDocs.length > 0 && (<>
+                      <span style={{ fontWeight: 700 }}>Missing required:</span>{' '}
+                      <span style={{ fontWeight: 700 }}>{missingRequiredDocs.join(', ')}</span>.
+                    </>)}
+                    {missingRequiredDocs.length > 0 && missingApprovalDocs.length > 0 && ' '}
+                    {missingApprovalDocs.length > 0 && (<>
+                      <span style={{ fontWeight: 700 }}>Missing approval:</span>{' '}
+                      <span style={{ fontWeight: 700 }}>{missingApprovalDocs.join(', ')}</span>.
+                    </>)}
                   </div>
                 )}
 
                 <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-                  <button onClick={() => setOnboardStep(2)} style={ghostBtn()}>Back</button>
-                  <button onClick={finalizeOnboardingMoveToTraining} disabled={movingStage || !allStepsValid} style={solidBtn(C.primary, movingStage || !allStepsValid)}>
-                    {movingStage ? 'Moving...' : 'Move To Training'}
-                  </button>
+                  <button onClick={() => handleOnboardTabSwitch(applicant.id, 2)} style={ghostBtn()}>Back</button>
+
                 </div>
 
                 {allStepsValid && !movingStage && (
@@ -3787,82 +4799,25 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
                         <div style={{ padding: '0.3rem 0.75rem', borderRadius: '100px', background: C.blue + '10', border: `1px solid ${C.blue}35`, fontSize: '0.78rem' }}><span style={{ color: 'var(--muted)', fontWeight: 500 }}>Password: </span><span style={{ fontFamily: 'DM Mono, monospace', color: C.blue, fontWeight: 600 }}>BFC2025!</span></div>
                       )}
                     </div>
-                    <p style={{ fontSize: '0.8rem', color: C.light, fontWeight: 500, marginTop: '0.6rem' }}>✓ Moving to Training will sync this info to their volunteer profile, where availability and trained roles are set before joining the waitlist.</p>
+                    <p style={{ fontSize: '0.8rem', color: C.light, fontWeight: 500, marginTop: '0.6rem' }}>✓ Moving to Waitlist will sync this info to their volunteer profile.</p>
                   </div>
-                )}
-
-                {!allStepsValid && (
-                  <p style={{ fontSize: '0.82rem', color: C.warn, fontWeight: 500 }}>
-                    {!step1Valid() && 'Affiliation details required. '}
-                    {!step2Valid && 'Default position required. '}
-                  </p>
                 )}
               </div>
             )}
 
-            {/* Reject — always visible in onboarding, separated from step content */}
-            <div style={{ marginTop: '1.25rem', paddingTop: '1rem', borderTop: `1px solid ${C.danger}22`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
-              <p style={{ fontSize: '0.78rem', color: 'var(--muted)', fontStyle: 'italic' }}>Need to remove this applicant from onboarding?</p>
-              <button onClick={() => openRejectModal(applicant)} disabled={movingStage} style={outlineBtn(C.danger)}>
+            {/* Actions — always visible in onboarding, bottom-right like the other stages */}
+            <div style={{ marginTop: '1.25rem', paddingTop: '1rem', borderTop: `1px solid ${C.blue}22`, display: 'flex', gap: '0.75rem', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+              <button onClick={() => openRejectModal(applicant)} disabled={movingStage || movingToWaitlistId === applicant.id} style={outlineBtn(C.danger)}>
                 Reject Application
               </button>
+              <button onClick={finalizeOnboardingMoveToWaitlist} disabled={movingStage || movingToWaitlistId === applicant.id || !allStepsValid} style={solidBtn(C.primary, movingStage || movingToWaitlistId === applicant.id || !allStepsValid)}>
+                {movingStage || movingToWaitlistId === applicant.id ? 'Moving…' : 'Move to Waitlist'}
+              </button>
             </div>
           </div>
         )}
 
-        {/* Training — availability & trained roles are set here, post-onboarding */}
-        {isTraining && (
-          <div style={{ ...card, padding: '1rem 1.25rem', borderColor: C.training + '55', background: C.training + '08' }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-              <p style={{ ...secLabel, color: C.training, marginBottom: 0 }}>Training</p>
-              <span style={{ fontSize: '0.7rem', color: 'var(--muted)', fontStyle: trainingSaving[applicant.id] ? 'italic' : 'normal' }}>
-                {trainingSaving[applicant.id] ? 'saving…' : '✓ saved'}
-              </span>
-            </div>
-            <p style={{ fontSize: '0.85rem', color: 'var(--muted)', marginBottom: '1.25rem', lineHeight: 1.5 }}>
-              Set <strong>{applicant.full_name}</strong>'s availability and the roles they've been trained in, then move them to the waitlist.
-            </p>
-
-            <div style={{ marginBottom: '1.5rem' }}>
-              <p style={{ ...secLabel, marginBottom: '0.65rem' }}>Availability</p>
-              <SlotPicker
-                selected={trainingDraft.preferred_slots}
-                onChange={slots => updateTrainingField(applicant.id, 'preferred_slots', slots)}
-              />
-            </div>
-
-            <div style={{ marginBottom: '0.5rem' }}>
-              <p style={{ ...secLabel, marginBottom: '0.65rem' }}>Trained Roles</p>
-              <RolePicker
-                selected={trainingDraft.preferred_roles}
-                onChange={roles => updateTrainingField(applicant.id, 'preferred_roles', roles)}
-              />
-            </div>
-
-            <div style={{ marginTop: '1.25rem', paddingTop: '1rem', borderTop: `1px solid ${C.training}22`, display: 'flex', gap: '0.75rem', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-              <button
-                onClick={() => rejectFromTraining(applicant)}
-                disabled={movingToWaitlistId === applicant.id || rejectingTrainingId === applicant.id}
-                style={outlineBtn(C.danger)}
-              >
-                {rejectingTrainingId === applicant.id ? 'Rejecting…' : 'Reject'}
-              </button>
-              <button
-                onClick={() => moveToWaitlist(applicant)}
-                disabled={movingToWaitlistId === applicant.id || rejectingTrainingId === applicant.id || trainingDraft.preferred_roles.length === 0}
-                style={solidBtn(C.training, movingToWaitlistId === applicant.id || rejectingTrainingId === applicant.id || trainingDraft.preferred_roles.length === 0)}
-              >
-                {movingToWaitlistId === applicant.id ? 'Moving…' : 'Move to Waitlist'}
-              </button>
-            </div>
-            {trainingDraft.preferred_roles.length === 0 && (
-              <p style={{ fontSize: '0.78rem', color: C.warn, fontWeight: 500, textAlign: 'right', marginTop: '0.5rem' }}>
-                Select at least one trained role before moving to the waitlist.
-              </p>
-            )}
-          </div>
-        )}
-        {(isOnboarding || isTraining) && (
+        {(isOnboarding) && (
           <div style={{ ...card, padding: '1rem 1.25rem', background: 'var(--bg)', border: `1px solid ${C.blue}2a` }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.6rem' }}>
               <p style={{ ...secLabel, color: C.blue, marginBottom: 0 }}>Admin Notes</p>
@@ -3898,8 +4853,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
         {toast && <Toast toast={toast} />}
         <AffiliationModal />
         <RejectModal />
-        <ParkingPassModal />
-        <ConfidentialityModal />
+        <OnboardingFormModal />
       </div>
     )
   }
@@ -4004,7 +4958,12 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
                         {a.stage === 'applied' && <StaffingNeedBadge applicant={a} />}
-                        <StagePill stage={a.stage} />
+                        {a.stage === 'applied' && <OpenShiftsBadge applicant={a} />}
+                        {isPastOnboardingDeadline(a) && (
+                          <span style={{ fontSize: '0.68rem', padding: '0.15rem 0.6rem', borderRadius: '100px', fontWeight: 600, background: 'rgba(220,38,38,0.10)', color: '#dc2626', border: '1px solid rgba(220,38,38,0.35)', whiteSpace: 'nowrap' }}>
+                            Past Deadline (4 Weeks)
+                          </span>
+                        )}
                         {a.stage === 'rejected' && (() => {
                           const isOffloading = offloadingId === a.id
                           return (
@@ -4082,8 +5041,7 @@ export default function Pipeline({ supabase, profile, onVolunteerCreated }) {
 
       <AffiliationModal />
       <RejectModal />
-      <ParkingPassModal />
-      <ConfidentialityModal />
+      <OnboardingFormModal />
       <CompareApplicantsOverlay />
 
       <style>{`@keyframes spin { to { transform: rotate(360deg) } }`}</style>
