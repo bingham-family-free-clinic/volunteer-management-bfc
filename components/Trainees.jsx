@@ -202,6 +202,7 @@ export default function Trainees({
   }, [traineeIds])
 
   useEffect(() => {
+    if(!(trainerId || trainerIdProp)) return;
     supabase
       .from('training_shift_logs')
       .select('id,trainee_shift_id')
@@ -354,8 +355,6 @@ export default function Trainees({
             const canSubmitLog = !!traineeId && !!trainerId && !shiftsLoading && !shiftError &&
                   !submittingThis && eligibleShifts.length > 0 && !!selectedShiftId
 
-
-
             return (
               <div key={traineeId || traineeName} style={{ ...card, padding: 0, overflow: 'hidden' }}>
                 {/* Trainee summary */}
@@ -501,9 +500,9 @@ export default function Trainees({
                     <button
                       type="button"
                       onClick={() => handleSubmitLog(trainee)}
-                      disabled={accountedShiftIds.includes(selectedShiftId)}
+                      disabled={accountedShiftIds.includes(selectedShiftId) && !canSubmitLog}
                       title={canSubmitLog ? 'Submit this shift log' : 'A trainee shift started today is required'}
-                      style={submitButtonStyle(!canSubmitLog || accountedShiftIds.includes(selectedShiftId), submittingThis)}
+                      style={submitButtonStyle(/*!canSubmitLog ||*/ accountedShiftIds.includes(selectedShiftId), submittingThis)}
                     >
                       {accountedShiftIds.includes(selectedShiftId)? 'Shift already logged' : submittingThis ? 'Submitting…' : 'Submit shift log'}
                     </button>
