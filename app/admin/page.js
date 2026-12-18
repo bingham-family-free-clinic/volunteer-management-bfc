@@ -4,19 +4,22 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { supabase } from '../../lib/supabase'
 import { SHIFTS, ROLES, getRoleCapacity, SCHOOLS, MAJORS, ACTION_LABELS, ACTION_COLORS, AFFILIATION_LABELS, MAX_FILE_SIZE } from '../../lib/constants'
 import { getMountainNow, getMountainLabel, asUTC, formatMountain, formatDateMountain, formatDateTime, toMountainInputValue, fromMountainInputValue } from '../../lib/timeUtils'
-import { getInboxMessages, parseGroupMemberIds } from '../../lib/messageUtils'
+import { getInboxMessages, parseGroupMemberIds, countUnreadThreads } from '../../lib/messageUtils'
+import { createUnreadBadgeLoader } from '../../lib/messageSync'
 import DataDashboard from '../../components/DataDashboard'
 import ClinicOpenings from '../../components/ClinicOpenings'
 import Pipeline from '../../components/Pipeline'
 import Waitlist from '../../components/Waitlist'
 import LunchScheduler from '../../components/LunchScheduler'
 import Providers from '../../components/Providers'
-import Live, { computeExpectedNotClockedIn } from '../../components/Live'
+import Live, { computeExpectedNotClockedIn, isActiveThisWeek } from '../../components/Live'
 import AdminTasks from '../../components/AdminTasks'
 import WeeklyTraining from '../../components/WeeklyTraining'
 import LanguageCoverage from '../../components/LanguageCoverage'
 import { MessageTab } from '../../components/MessageTab'
-import VolunteerTraining from '../../components/VolunteerTraining.jsx'
+import VolunteerPositions from '../../components/VolunteerPositions.jsx'
+import RoleTrainings from '../../components/RoleTrainings.jsx'
+import Newsletter from '../../components/Newsletter'
 
 export const dynamic = 'force-dynamic'
 
@@ -27,18 +30,13 @@ const SHIFTS_PAGE    = 25
 const HOURS_PAGE     = 20
 const AUDIT_PAGE     = 30
 const CALLOUTS_LIMIT = 60
-const TEAMS = [
-  'Office Manager', 'Information Systems', 'Administrative Assistant',
-  'Media', 'Volunteer Credentialing', 'Provider Credentialing',
-  'Executive Assistant', 'OSSM',
-]
 
 // ── Desktop header groupings ──────────────────────────────────────────────────
 // Which tab keys live under each top-level desktop menu, in display order.
 // 'volunteers' intentionally appears in both VOLUNTEER and PROVIDER groups —
 // it's a shared shortcut, not evidence of provider access on its own (see
 // PROVIDER_GROUP_CORE_KEYS below).
-const VOLUNTEER_GROUP_KEYS = ['dashboard', 'pipeline', 'schedule', 'volunteers', 'shifts', 'callouts']
+const VOLUNTEER_GROUP_KEYS = ['dashboard', 'pipeline', 'schedule', 'waitlist', 'volunteers', 'shifts', 'callouts']
 const PROVIDER_GROUP_KEYS  = ['providers', 'volunteers', 'hours', 'create']
 // Keys that must be present (beyond the shared 'volunteers') for the
 // Providers menu to be worth showing at all.
@@ -50,13 +48,13 @@ const PROVIDER_GROUP_CORE_KEYS = ['providers', 'hours', 'create']
 const ADMIN_ACCESS_DEFAULT_ROLES = [
   'Lab Director', 'Director', 'Information Systems', 'Provider',
   'Administrative Assistant', 'Executive Assistant',
-  'OSSM', 'Office Manager', 'Human Resources', 'Credentialing',
+  'OSSM', 'Human Resources', 'Credentialing',
 ]
 
 // These are the roles that the Director has to assign. Standard admin don't get to touch this.
 const ADMIN_ROLES = [
   'Director', 'Executive Assistant', 'Administrative Assistant',
-  'Office Manager', 'Human Resources', 'Credentialing'
+  'Human Resources', 'Credentialing'
 ]
 
 // If a volunteer is scheduled to these roles, their default role will be updated to match. (not including admins)
@@ -107,7 +105,7 @@ function getLabVolunteerIds(volunteers, schedule) {
 const PROFILE_COLS = 'id,full_name,email,phone,role,affiliation,status,status_reason,credentials,languages,default_role,school,major,sma_name,sma_contact,advisor_name,advisor_contact,intern_school,intern_department,license_exp,bls_exp,dea_exp,ftca_exp,tb_exp,end_date,avatar_url'
 
 // Slim profile — list views only need identity + filter fields
-const PROFILE_LIST_COLS = 'id,full_name,email,phone,role,affiliation,status,status_reason,credentials,languages,default_role,school,major,sma_name,sma_contact,advisor_name,advisor_contact,intern_school,intern_department,license_exp,bls_exp,dea_exp,ftca_exp,tb_exp,end_date,team,avatar_url,admin_notes'
+const PROFILE_LIST_COLS = 'id,full_name,email,phone,role,affiliation,status,status_reason,credentials,languages,default_role,school,major,sma_name,sma_contact,advisor_name,advisor_contact,intern_school,intern_department,license_exp,bls_exp,dea_exp,ftca_exp,tb_exp,end_date,avatar_url,admin_notes'
 
 const PROVIDER_CRED_FIELDS = [
   { key: 'license_exp', label: 'License' },
@@ -383,7 +381,7 @@ function AdminDesktopHeader({
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.5rem', padding: '0.5rem 0' }}>
-      <img src="/logo2.png" alt="Logo" style={{ width: '42px', height: '42px', objectFit: 'contain' }} />
+      <img src="/logos/logo2-96.webp" alt="Logo" style={{ width: '42px', height: '42px', objectFit: 'contain' }} />
 
       <nav style={{ display: 'flex', alignItems: 'center', gap: '2.25rem' }}>
         {showVolunteers && (
@@ -624,6 +622,8 @@ function AdminSidebar({ open, onClose, navItems, activeTab, onSelectTab, onSwitc
 // ── Main Page ─────────────────────────────────────────────────────────────────
 export default function AdminPage() {
   const [profile, setProfile] = useState(null)
+  const profileRef = useRef(null)
+  profileRef.current = profile
   const [user, setUser] = useState(null)
   const [accessDenied, setAccessDenied] = useState(false)
 
@@ -647,15 +647,19 @@ export default function AdminPage() {
   const [scheduleShift, setScheduleShift]           = useState('10-2')
   const [addingRole, setAddingRole]                 = useState(null)
   const [addVolId, setAddVolId]                     = useState('')
+  const [addTrainerVolId, setTrainerVolId]          = useState('')
   const [addingEntry, setAddingEntry]               = useState(false)
   const [addStartDate, setAddStartDate]             = useState('')
   const [addEndDate, setAddEndDate]                 = useState('')
   const [addWeekPattern, setAddWeekPattern]         = useState('every')
   const [addNotes, setAddNotes]                     = useState('')
   const [showClinicOpenings, setShowClinicOpenings] = useState(false)
-  const [showWaitlist, setShowWaitlist]             = useState(false)
+  const [editingEntryId, setEditingEntryId]         = useState(null)
   const [scheduleDate, setScheduleDate]             = useState('')
   const [dateCoverShifts, setDateCoverShifts]       = useState([])
+
+  const [loadVolRoleQualificationsErr, setLoadVolRoleQualificationsErr] = useState(null)
+  const [volunteerRoleQualifications, setVolunteerRoleQualifications] = useState({})
 
   // ── Volunteer tab state ─────────────────────────────────────────────────────
   const [selectedVolunteer, setSelectedVolunteer]       = useState(null)
@@ -776,24 +780,81 @@ export default function AdminPage() {
     return () => window.removeEventListener('resize', check)
   }, [])
 
-  const isTaskAdmin = ['Director', 'Administrative Assistant', 'Executive Assistant']
-    .includes(profile?.default_role)
+    // Unread message badge from volunteer page
+    useEffect(() => {
+        const links = [...document.querySelectorAll('link[rel="icon"]')]
+        if (!links.length || unreadCount === 0) return
+
+        const originals = links.map(link => ({
+            link,
+            href: link.href,
+            type: link.getAttribute('type'),
+            sizes: link.getAttribute('sizes'),
+        }))
+
+        let cancelled = false
+        const image = new Image()
+        image.onload = () => {
+            if (cancelled) return
+
+            const canvas = document.createElement('canvas')
+            canvas.width = canvas.height = 192
+            const ctx = canvas.getContext('2d')
+            ctx.drawImage(image, 0, 0, 192, 192)
+
+            // White outline makes the red dot visible against the logo.
+            ctx.beginPath()
+            ctx.arc(153, 39, 31, 0, Math.PI * 2)
+            ctx.fillStyle = 'white'
+            ctx.fill()
+            ctx.beginPath()
+            ctx.arc(153, 39, 24, 0, Math.PI * 2)
+            ctx.fillStyle = '#e53935'
+            ctx.fill()
+
+            for (const { link } of originals) {
+                link.href = canvas.toDataURL('image/png')
+                link.setAttribute('type', 'image/png')
+                link.setAttribute('sizes', 'any')
+            }
+        }
+        image.src = originals[0].href
+
+        return () => {
+            cancelled = true
+            for (const { link, href, type, sizes } of originals) {
+                link.href = href
+                if (type === null) link.removeAttribute('type')
+                else link.setAttribute('type', type)
+                if (sizes === null) link.removeAttribute('sizes')
+                else link.setAttribute('sizes', sizes)
+            }
+        }
+    }, [unreadCount])
+
+  // The admin Tasks page (all teams' tasks) is only for the Director and
+  // Administrative Assistants. Everyone else on a task team uses the Tasks tab
+  // on the volunteer page, which shows just their own team's tasks.
+  const hasTasksTab = ['Director', 'Administrative Assistant'].includes(profile?.default_role)
+  const tasksTabItem = hasTasksTab ? [['tasks', 'Tasks']] : []
 
   const canOverrideRoleLimits = ['Director', 'Administrative Assistant', 'Executive Assistant']
     .includes(profile?.default_role)
 
   const isCredentialing = profile?.default_role === 'Credentialing'
   const isHR = profile?.default_role === 'Human Resources'
-  const isOfficeManager = profile?.default_role === 'Office Manager'
   const isOSSM = profile?.default_role === 'OSSM'
   const isLabDirector = profile?.default_role === 'Lab Director'
-  const isDirector = profile?.default_role === 'Director'
   const isAdminAssistant = profile?.default_role === 'Administrative Assistant'
+  const isDirector = ['Director', 'Administrative Assistant'].includes(profile?.default_role)
   const isProvider = profile?.default_role === 'Provider'
 
-  // Language Coverage tab is scoped to exactly these three roles, regardless
+  // Language Coverage tab is scoped to exactly these roles, regardless
   // of which tabItems branch they fall into below.
-  const canSeeLanguageCoverage = isOfficeManager || isDirector || isAdminAssistant
+  const canSeeLanguageCoverage = isDirector || isAdminAssistant
+
+  // Newsletter email list is scoped to exactly these two roles.
+  const canSeeNewsletter = isDirector || isAdminAssistant
 
   // Lab Director's data scope — everyone else gets null (no restriction).
   const labVolunteerIds = isLabDirector ? getLabVolunteerIds(volunteers, schedule) : null
@@ -821,40 +882,36 @@ export default function AdminPage() {
   // ── Tab list (shared between the desktop pill row and the mobile sidebar) ──
   const tabItems = isLabDirector
     ? [
-        ['dashboard', 'Live'], ['schedule', 'Scheduling'], ['volunteers', 'Volunteers'],
-        ['volunteerTraining', 'Volunteer Training'],
+        ['dashboard', 'Live'], ['schedule', 'Scheduling'], ['waitlist', 'Waitlist'], ['volunteers', 'Volunteers'],
+        ['volunteerPositions', 'Volunteer Positions'], ['volunteerRoleTraining', 'Role Trainings'],
       ]
     : isCredentialing
     ? [
         ['providers', 'Providers'], ['volunteers', 'Volunteers'],
         ['create', 'Add Volunteer'], ['shifts', 'Shifts'],  ['hours', 'Hours'],
       ]
-    : isOfficeManager
-    ? [
-        ['dashboard', 'Live'], ['schedule', 'Scheduling'], ['volunteers', 'Volunteers'],
-        ['pipeline', 'Pipeline'], ['shifts', 'Shifts'], ['data', 'Data'], ['callouts', 'Call-Outs'],
-        ['training', 'Weekly Training']
-      ]
     : isOSSM
     ? [
-        ['dashboard', 'Live'], ['schedule', 'Scheduling'], ['volunteers', 'Volunteers'],
+        ['dashboard', 'Live'], ['schedule', 'Scheduling'], ['waitlist', 'Waitlist'], ['volunteers', 'Volunteers'],
         ['pipeline', 'Pipeline'], ['shifts', 'Shifts'], ['data', 'Data'], ['callouts', 'Call-Outs'],
-        ['volunteerTraining', 'Volunteer Trianing'],
+        ['volunteerPositions', 'Volunteer Trianing'], ['volunteerRoleTraining', 'Role Trainings'],
       ]
     : isHR
     ? [
-        ['dashboard', 'Live'], ['schedule', 'Scheduling'], ['volunteers', 'Volunteers'],
+        ['dashboard', 'Live'], ['schedule', 'Scheduling'], ['waitlist', 'Waitlist'], ['volunteers', 'Volunteers'],
         ['pipeline', 'Pipeline'], ['shifts', 'Shifts'], ['data', 'Data'], ['callouts', 'Call-Outs'],
-        ['volunteerTaining', 'Volunteer Training'],
+        ['volunteerTaining', 'Volunteer Positions'], ['volunteerRoleTraining', 'Role Trainings'],
       ]
     : [
-        ['dashboard', 'Live'], ['schedule', 'Scheduling'], ['volunteers', 'Volunteers'], ['providers', 'Providers'],
-        ['pipeline', 'Pipeline'], ['shifts', 'Shifts'], ['callouts', 'Call-Outs'], ['volunteerTraining', 'Volunteer Training'],
-        ['hours', 'Hours'], ['audit', 'Recent Activity'], ['create', 'Add Volunteer'], ['data', 'Data'], ['training', 'Weekly Training'], ...(isTaskAdmin ? [['tasks', 'Tasks']] : []),
+        ['dashboard', 'Live'], ['schedule', 'Scheduling'], ['waitlist', 'Waitlist'], ['volunteers', 'Volunteers'], ['providers', 'Providers'],
+        ['pipeline', 'Pipeline'], ['shifts', 'Shifts'], ['callouts', 'Call-Outs'], ['volunteerPositions', 'Volunteer Positions'], ['volunteerRoleTraining', 'Role Trainings'],
+        ['hours', 'Hours'], ['audit', 'Recent Activity'], ['create', 'Add Volunteer'], ['data', 'Data'], ['training', 'Weekly Training'], ...tasksTabItem,
       ]
 
   // Insert Messages as the 3rd tab (just like the volunteer page)
-  const schedIdx = tabItems.findIndex(([key]) => key === 'schedule')
+  const schedIdx = tabItems.findIndex(([key]) => key === 'waitlist') !== -1
+    ? tabItems.findIndex(([key]) => key === 'waitlist')
+    : tabItems.findIndex(([key]) => key === 'schedule')
   if (schedIdx !== -1) {
     tabItems.splice(schedIdx + 1, 0, ['messages', 'Messages'])
   } else if (tabItems.length >= 2) {
@@ -870,6 +927,12 @@ export default function AdminPage() {
   if (canSeeLanguageCoverage) {
     const volIdx = tabItems.findIndex(([key]) => key === 'volunteers')
     tabItems.splice(volIdx === -1 ? tabItems.length : volIdx + 1, 0, ['languages', 'Languages'])
+  }
+
+  // Newsletter email list: only the Director and Administrative Assistant.
+  if (canSeeNewsletter) {
+    const volIdx = tabItems.findIndex(([key]) => key === 'volunteers')
+    if (volIdx !== -1) tabItems.splice(volIdx + 1, 0, ['newsletter', 'Newsletter'])
   }
 
   // ── Desktop header groupings — derived from tabItems, so they automatically
@@ -1005,7 +1068,7 @@ export default function AdminPage() {
   async function loadActiveShifts() {
     const { data } = await supabase
       .from('shifts')
-      .select('id,volunteer_id,clock_in,profiles(id,full_name)')
+      .select('id,volunteer_id,clock_in,role,profiles(id,full_name)')
       .is('clock_out', null)
     setActiveShifts(data || [])
   }
@@ -1041,14 +1104,33 @@ export default function AdminPage() {
   async function loadSchedule() {
     const { data } = await supabase
       .from('schedule')
-      .select('id,volunteer_id,day_of_week,shift_time,role,start_date,end_date,week_pattern,notes,profiles(id,full_name)')
+      .select('id,being_trained_by,volunteer_id,day_of_week,shift_time,role,start_date,end_date,week_pattern,notes,profiles(id,full_name)')
       .order('role')
     setSchedule(data || [])
   }
 
+  async function loadVolunteerRoleQualifications(){
+    setLoadVolRoleQualificationsErr(null)
+    const {data, error} = await supabase
+          .from('person_role_qualifications')
+          .select('person_id,role,qualification,id')
+
+    if(error){
+      setLoadVolRoleQualificationsErr(error.message)
+    } else {
+      const qualifications = {}
+      for(const row of data){
+        const perId = row.person_id
+        if(!qualifications[perId]) qualifications[perId] = {}
+        if(!qualifications[perId][row.role]) qualifications[perId][row.role] = row.qualification
+      }
+      setVolunteerRoleQualifications(qualifications)
+    }
+  }
+
   async function loadCoverRequests() {
     // Fetch pending cover requests first, then reviewed ones to fill remaining slots
-    const cols = 'id,callout_id,volunteer_id,status,requested_at,reviewed_at,profiles(full_name)'
+    const cols = 'id,callout_id,volunteer_id,status,requested_at,shift_date,shift_time,role,reviewed_at,profiles(full_name)'
     const COVER_LIMIT = 100
     const [{ data: pendingData }, { data: reviewedData }] = await Promise.all([
       supabase.from('shift_cover_requests').select(cols)
@@ -1328,6 +1410,7 @@ export default function AdminPage() {
     setTab(key)
     setSelectedVolunteer(null)
     setAddingRole(null)
+    setEditingEntryId(null)
     if (!loadedTabs.current.has(key)) {
       loadedTabs.current.add(key)
       if (key === 'shifts') { loadShiftsFirstPage(); loadGuestOrgs(); loadGuestHoursTotals() }
@@ -1350,6 +1433,9 @@ export default function AdminPage() {
         .from('profiles')
         .select('id,full_name,email,role,default_role,affiliation')
         .eq('id', user.id).single()
+      // Office Managers no longer use the admin page — they get a view-only
+      // layout on the Clinical Supervisor page instead.
+      if (p?.default_role === 'Office Manager') { window.location.href = '/clinical-supervisor'; return }
       if (p?.role !== 'admin') { window.location.href = '/volunteer'; return }
       if (!hasAdminAccess(p)) {
         setProfile(p)
@@ -1359,8 +1445,8 @@ export default function AdminPage() {
       }
        setProfile(p)
        if (p?.default_role === 'Credentialing') setTab('providers')
-       await Promise.all([loadVolunteers(), loadActiveShifts(), loadCallouts(), loadSchedule(), loadCoverRequests()])
-       fetchMessages(user.id)
+        await Promise.all([loadVolunteers(), loadActiveShifts(), loadCallouts(), loadSchedule(), loadVolunteerRoleQualifications(), loadCoverRequests()])
+        fetchMessages(user.id, p)
        // Guest orgs load best-effort (tables may not exist until migrations run).
       loadGuestOrgs()
       loadGuestHoursTotals()
@@ -1371,38 +1457,33 @@ export default function AdminPage() {
     return () => clearInterval(interval)
   }, [])
 
-  // ── Messages data fetcher ───────────────────────────────────────────
-  async function fetchMessages(userId) {
+  // ── Messages badge ──────────────────────────────────────────────────
+  // Old: every INSERT re-downloaded 50 full messages (+ sender join), every read
+  // receipt, and the entire profiles table (which the badge never used).
+  // New: a light delta loader (shared with the volunteer page) — first call
+  // fetches the window, later calls only fetch rows newer than the watermark,
+  // and realtime INSERT payloads are folded in with no query at all.
+  const badgeLoaderRef = useRef(null)
+  if (!badgeLoaderRef.current) badgeLoaderRef.current = createUnreadBadgeLoader(supabase, countUnreadThreads)
+  const tabRef = useRef('dashboard')
+  tabRef.current = tab
+
+  async function fetchMessages(userId, prof = profileRef.current, opts) {
     if (!userId) return
-    const [{ data: msgs }, { data: reads }, { data: usersData }] = await Promise.all([
-      supabase.from('messages')
-        .select(`
-          id, created_at, body, image_url,
-          recipient_type, recipient_shift, recipient_day, recipient_role,
-          recipient_volunteer_id, sender_id, parent_message_id,
-          sender:profiles!messages_sender_id_fkey(full_name, role)
-        `)
-        .order('created_at', { ascending: false })
-        .limit(10 * 5),
-      supabase.from('message_reads').select('message_id').eq('user_id', userId),
-      supabase.from('profiles').select('id, full_name, default_role, status').order('full_name'),
-    ])
-    const fetched = msgs || []
-    const readSet = new Set((reads || []).map(r => r.message_id))
-    const topLevel = fetched.filter(m => !m.parent_message_id)
-    const repliesMap = {}
-    fetched.filter(m => m.parent_message_id).forEach(r => {
-      if (!repliesMap[r.parent_message_id]) repliesMap[r.parent_message_id] = []
-      repliesMap[r.parent_message_id].push(r)
-    })
-    const count = topLevel.filter(m => {
-      if (m.recipient_type === 'group' && m.sender_id !== userId && !parseGroupMemberIds(m).includes(userId)) return false
-      const isUnreadMsg = m.sender_id !== userId && !readSet.has(m.id)
-      const hasUnreadReplies = (repliesMap[m.id] || []).some(r => !readSet.has(r.id) && r.sender_id !== userId)
-      return isUnreadMsg || hasUnreadReplies
-    }).length
-    setUnreadCount(count)
+    // Same visibility rules as MessageTab, so the badge matches the tab.
+    const count = await badgeLoaderRef.current.load({ id: userId }, prof, opts)
+    if (count != null) setUnreadCount(count)
   }
+
+  // Leaving the Messages tab: reads were just made there, so re-verify them once.
+  const prevTabRef = useRef(tab)
+  useEffect(() => {
+    const was = prevTabRef.current
+    prevTabRef.current = tab
+    if (was === 'messages' && tab !== 'messages' && user?.id) {
+      fetchMessages(user.id, profileRef.current, { forceReads: true })
+    }
+  }, [tab])
 
   // ── Real-time subscription: update badge immediately when new messages arrive ──
   useEffect(() => {
@@ -1413,10 +1494,30 @@ export default function AdminPage() {
         event: 'INSERT',
         schema: 'public',
         table: 'messages',
-      }, () => { fetchMessages(user.id) })
+      }, (payload) => {
+        if (tabRef.current === 'messages') return // MessageTab handles it
+        const count = badgeLoaderRef.current.ingest(payload?.new, { id: user.id }, profileRef.current)
+        if (count != null) setUnreadCount(count)
+      })
+      .on('postgres_changes', {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'message_reads',
+        filter: `user_id=eq.${user.id}`,
+      }, (payload) => {
+        if (tabRef.current === 'messages') return
+        const count = badgeLoaderRef.current.ingestRead(payload?.new?.message_id, { id: user.id }, profileRef.current)
+        if (count != null) setUnreadCount(count)
+      })
     channel.subscribe()
     return () => { supabase.removeChannel(channel) }
   }, [user])
+
+    // -- Qualification refresh
+    useEffect(() => {
+        if(tab !== '')
+        loadVolunteerRoleQualifications()
+    },[tab]);
   // -- Live Refresh ------------------------------------------------------------
 
     useEffect(() => {
@@ -1433,6 +1534,7 @@ export default function AdminPage() {
                     loadActiveShifts(),
                     loadCallouts(),
                     loadSchedule(),
+                    loadVolunteerRoleQualifications(),
                 ])
 
                 setLastLiveRefresh(new Date())
@@ -1445,18 +1547,24 @@ export default function AdminPage() {
 
         void refreshLiveData()
 
-        // Refresh every 5 min
-        const interval = setInterval(refreshLiveData, 5 * 60 * 1000)
-
-        function handleFocus() {
+        // Refresh every 5 min, but skip ticks while the tab is hidden
+        // (saves egress); refresh on return to visibility.
+        const interval = setInterval(() => {
+            if (document.visibilityState !== 'visible') return
             void refreshLiveData()
+        }, 5 * 60 * 1000)
+
+        function handleVisibilityChange() {
+            if (document.visibilityState === 'visible') {
+                void refreshLiveData()
+            }
         }
 
-        window.addEventListener('focus', handleFocus)
+        document.addEventListener('visibilitychange', handleVisibilityChange)
 
         return () => {
             clearInterval(interval)
-            window.removeEventListener('focus', handleFocus)
+            document.removeEventListener('visibilitychange', handleVisibilityChange)
         }
     }, [tab, loading])
 
@@ -1517,7 +1625,6 @@ export default function AdminPage() {
       license_exp: v.license_exp||'', bls_exp: v.bls_exp||'',
       dea_exp: v.dea_exp||'', ftca_exp: v.ftca_exp||'', tb_exp: v.tb_exp||'',
       end_date: v.end_date || '', status_reason: v.status_reason || '',
-      team: v.team || '',
     })
     setNotesDraft(v.admin_notes || '')
     setStatusForm({ status: v.status || 'active', status_reason: v.status_reason || '' })
@@ -1569,6 +1676,120 @@ export default function AdminPage() {
 
   async function approveCover(req) {
     setApprovingCoverId(req.id)
+
+    if (req.callout_id === null) {
+
+        if (!req.shift_date || !req.shift_time || !req.role) {
+            showMessage('Broken opening request, missing data', 'error')
+            setApprovingCoverId(null)
+            return
+        }
+
+        const [year, month, day] = req.shift_date.split('-').map(Number)
+        const weekdayIndex = new Date(
+            Date.UTC(year, month - 1, day)
+        ).getUTCDay()
+
+        const dayName = [
+            'sunday',
+            'monday',
+            'tuesday',
+            'wednesday',
+            'thursday',
+            'friday',
+            'saturday',
+        ][weekdayIndex]
+
+        const roleCapacity = getRoleCapacity(dayName, req.shift_time, req.role)
+
+        // refresh to make sure we don't double schedule
+        const [
+            { data: slotSchedule, error: scheduleError },
+            { count: approvedCount, error: approvedError },
+        ] = await Promise.all([
+            supabase
+                .from('schedule')
+                .select('volunteer_id,start_date,end_date,week_pattern')
+                .eq('day_of_week', dayName)
+                .eq('shift_time', req.shift_time)
+                .eq('role', req.role),
+
+            supabase
+                .from('shift_cover_requests')
+                .select('id', { count: 'exact', head: true })
+                .is('callout_id', null)
+                .eq('shift_date', req.shift_date)
+                .eq('shift_time', req.shift_time)
+                .eq('role', req.role)
+                .eq('status', 'approved'),
+        ])
+
+        if (scheduleError || approvedError) {
+            showMessage(
+                scheduleError?.message || approvedError?.message,
+                'error'
+            )
+            setApprovingCoverId(null)
+            return
+        }
+
+        const scheduledCount = (slotSchedule || []).filter(row =>
+            (!row.start_date || row.start_date <= req.shift_date) &&
+            (!row.end_date || row.end_date >= req.shift_date) &&
+            isActiveThisWeek(req.shift_date, row.week_pattern)
+        ).length
+
+        const openingsBeforeApproval = Math.max(
+            (roleCapacity || 0) - scheduledCount - (approvedCount || 0),
+            0
+        )
+
+        if (openingsBeforeApproval <= 0) {
+            showMessage("The shift this request is asking for is full.", "warning")
+            setApprovingCoverId(null)
+            return
+        }
+
+        const now = new Date().toISOString()
+
+        const { error: approvalError } = await supabase
+            .from('shift_cover_requests')
+            .update({
+                status: 'approved',
+                reviewed_at: now,
+            })
+            .eq('id', req.id)
+            .eq('status', 'pending')
+
+        if (approvalError) {
+            showMessage(approvalError.message, 'error')
+        } else {
+            showMessage("Shift successfully approved!", 'success')
+            setCoverRequests(previous =>
+                previous.map(request =>
+                    request.id === req.id
+                        ? {
+                            ...request,
+                            status: 'approved',
+                            reviewed_at: now,
+                        }
+                        : request
+                )
+            )
+
+            await audit(
+                'approved_cover',
+                'clinic_opening',
+                req.id,
+                req.profiles?.full_name,
+                `${req.shift_date} ${req.shift_time} ${req.role}`
+            )
+        }
+
+        setApprovingCoverId(null)
+        return
+    }
+
     const callout = callouts.find(c => c.id === req.callout_id)
     if (!callout) { showMessage('Callout not found', 'error'); setApprovingCoverId(null); return }
 
@@ -1597,7 +1818,19 @@ export default function AdminPage() {
     const { error } = await supabase.from('shift_cover_requests').update({ status: 'denied', reviewed_at: new Date().toISOString() }).eq('id', id)
     if (error) { showMessage(error.message, 'error'); setApprovingCoverId(null); return }
     showMessage('Cover request denied.', 'success')
-    await audit('denied_cover', 'callout', req?.callout_id, req?.profiles?.full_name)
+
+    const isClinicRequest = req?.callout_id === null
+
+    await audit(
+      'denied_cover',
+      isClinicRequest ? 'clinic_opening' : 'callout',
+      isClinicRequest ? req?.id : req?.callout_id,
+      req?.profiles?.full_name,
+      isClinicRequest
+          ? `${req?.shift_date} ${req?.shift_time} ${req?.role}`
+          : null
+    )
+
     // Patch local state
     setCoverRequests(prev => prev.map(r => r.id === id ? { ...r, status: 'denied', reviewed_at: new Date().toISOString() } : r))
     setApprovingCoverId(null)
@@ -1706,6 +1939,23 @@ export default function AdminPage() {
     if (!clockOut) setActiveShifts(prev => [{ id: inserted.id, volunteer_id: inserted.volunteer_id, clock_in: clockIn, profiles: inserted.profiles }, ...prev])
     setCreatingShift(false)
   }
+  function resetEntryFormFields() {
+    setAddVolId(''); setAddStartDate(''); setAddEndDate(''); setAddWeekPattern('every'); setAddNotes('')
+  }
+  function cancelEntryForm() {
+    setAddingRole(null); setEditingEntryId(null); resetEntryFormFields()
+  }
+  // Clicking a schedule bubble opens the same form used for assigning, pre-filled.
+  function startEditEntry(entry) {
+    setShowClinicOpenings(false)
+    setEditingEntryId(entry.id)
+    setAddingRole(entry.role)
+    setAddVolId(entry.volunteer_id || '')
+    setAddStartDate(entry.start_date || '')
+    setAddEndDate(entry.end_date || '')
+    setAddWeekPattern(entry.week_pattern || 'every')
+    setAddNotes(entry.notes || '')
+  }
   async function handleAddEntry() {
     if (!addVolId) return;
     setAddingEntry(true);
@@ -1715,9 +1965,12 @@ export default function AdminPage() {
     // --- DIRECTOR RBAC CHECK ---
     let needsProfileUpdate = false;
 
-    if (ADMIN_ROLES.includes(addingRole) || VOLUNTEER_UPDATE_DEFAULT_ROLES.includes(addingRole)) {
+    const editingOriginal = editingEntryId ? schedule.find(x => x.id === editingEntryId) : null;
+    const sameVolunteerEdit = editingOriginal && editingOriginal.volunteer_id === addVolId;
+
+    if (!sameVolunteerEdit && (ADMIN_ROLES.includes(addingRole) || VOLUNTEER_UPDATE_DEFAULT_ROLES.includes(addingRole))) {
       if (vol?.default_role !== addingRole) {
-        if (profile?.default_role !== 'Director') {
+        if (!isDirector) {
           showMessage(
             `Only Directors can assign volunteers without default_role = ${addingRole} to ${addingRole}.`,
             'error'
@@ -1730,7 +1983,8 @@ export default function AdminPage() {
       }
     }
 
-    const currentEntries = getEntries(scheduleDay, scheduleShift, addingRole);
+    const currentEntries = getEntries(scheduleDay, scheduleShift, addingRole)
+      .filter(e => e.id !== editingEntryId);
 
     const effectiveCount = currentEntries.reduce((sum, entry) => {
       if (addStartDate && entry.end_date && entry.end_date < addStartDate)
@@ -1758,6 +2012,7 @@ export default function AdminPage() {
 
     const exists = schedule.find(s => {
       if (
+        s.id === editingEntryId ||
         s.volunteer_id !== addVolId ||
         s.day_of_week !== scheduleDay ||
         s.shift_time !== scheduleShift ||
@@ -1780,10 +2035,47 @@ export default function AdminPage() {
       return;
     }
 
+    if (editingEntryId) {
+      const { data: updated, error: updErr } = await supabase
+        .from('schedule')
+        .update({
+          volunteer_id: addVolId,
+          start_date: addStartDate || null,
+          end_date: addEndDate || null,
+          week_pattern: addWeekPattern || 'every',
+          notes: addNotes || null,
+        })
+        .eq('id', editingEntryId)
+        .select(
+          'id, volunteer_id, day_of_week, shift_time, role, start_date, end_date, week_pattern, notes, profiles(id, full_name)'
+        )
+        .single();
+
+      if (updErr) {
+        showMessage(updErr.message, 'error');
+        setAddingEntry(false);
+        return;
+      }
+
+      showMessage('Schedule entry updated!', 'success');
+      await audit(
+        'updated_schedule',
+        'schedule',
+        editingEntryId,
+        vol?.full_name,
+        `${scheduleDay} ${scheduleShift} — ${addingRole} (${addStartDate || '...'} → ${addEndDate || '...'}, ${addWeekPattern || 'every'})`
+      );
+      setSchedule(prev => prev.map(x => (x.id === editingEntryId ? updated : x)));
+      cancelEntryForm();
+      setAddingEntry(false);
+      return;
+    }
+
     const { data: inserted, error } = await supabase
       .from('schedule')
       .insert({
         volunteer_id: addVolId,
+        being_trained_by: addTrainerVolId || null,
         day_of_week: scheduleDay,
         shift_time: scheduleShift,
         role: addingRole,
@@ -1793,7 +2085,7 @@ export default function AdminPage() {
         notes: addNotes || null,
       })
       .select(
-        'id, volunteer_id, day_of_week, shift_time, role, start_date, end_date, week_pattern, notes, profiles(id, full_name)'
+        'id, volunteer_id, being_trained_by, day_of_week, shift_time, role, start_date, end_date, week_pattern, notes, profiles(id, full_name)'
       )
       .single();
 
@@ -1880,7 +2172,9 @@ export default function AdminPage() {
     );
 
     setAddingRole(null);
+    setEditingEntryId(null);
     setAddVolId('');
+    setTrainerVolId('');
     setAddStartDate('');
     setAddEndDate('');
     setAddWeekPattern('every');
@@ -1987,7 +2281,7 @@ export default function AdminPage() {
       editForm.default_role !== selectedVolunteer.default_role
 
     if (isNewAdminRole) {
-      if (profile?.default_role !== 'Director') {
+      if (!isDirector) {
         showMessage('Only Directors can assign administrative default roles.', 'error')
         setSaving(false)
         return
@@ -2033,7 +2327,6 @@ export default function AdminPage() {
       status_reason: editForm.end_date
         ? (editForm.status_reason || null)
         : null,
-      team: editForm.team || null,
     }
 
     const { error } = await supabase
@@ -2077,7 +2370,7 @@ export default function AdminPage() {
 
     let finalAffiliation = newAffiliation;
     if (ADMIN_ROLES.includes(newDefaultRole)) {
-      if (profile?.default_role !== 'Director') {
+      if (!isDirector) {
         showMessage('Only Directors can create volunteers with administrative default roles.', 'error');
         setCreating(false);
         return;
@@ -2203,7 +2496,7 @@ export default function AdminPage() {
               <span style={{ width: '26px', height: '3px', background: 'var(--text)', borderRadius: '2px' }} />
             </button>
             <img
-              src="/logo2.png"
+              src="/logos/logo2-96.webp"
               alt="Logo"
               style={{ width: '48px', height: '48px', objectFit: 'contain', borderRadius: '10px' }}
             />
@@ -2283,24 +2576,22 @@ export default function AdminPage() {
             <div style={{ display: 'flex', gap: '1rem', marginBottom: '1.25rem', flexWrap: 'wrap', alignItems: 'center' }}>
               <div style={{ display: 'flex', gap: '0.5rem' }}>
                 {DAYS.map(d => (
-                  <button key={d} onClick={() => { setScheduleDay(d); setAddingRole(null); setScheduleDate(''); setDateCoverShifts([]) }} style={{ ...pillBtn(scheduleDay === d, false), textTransform: 'capitalize' }}>{d.slice(0,3)}</button>
+                  <button key={d} onClick={() => { setScheduleDay(d); setAddingRole(null); setEditingEntryId(null); setScheduleDate(''); setDateCoverShifts([]) }} style={{ ...pillBtn(scheduleDay === d, false), textTransform: 'capitalize' }}>{d.slice(0,3)}</button>
                 ))}
               </div>
               <div style={{ display: 'flex', gap: '0.5rem' }}>
                 {SHIFTS.map(sh => (
-                  <button key={sh} onClick={() => { setScheduleShift(sh); setAddingRole(null); setScheduleDate(''); setDateCoverShifts([]) }} style={pillBtn(scheduleShift === sh, true)}>{sh}</button>
+                  <button key={sh} onClick={() => { setScheduleShift(sh); setAddingRole(null); setEditingEntryId(null); setScheduleDate(''); setDateCoverShifts([]) }} style={pillBtn(scheduleShift === sh, true)}>{sh}</button>
                 ))}
               </div>
-              <button onClick={() => { setShowWaitlist(o => !o); setShowClinicOpenings(false) }} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', padding: '0.45rem 0.9rem', borderRadius: '8px', fontSize: '0.8rem', fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: showWaitlist ? 'rgba(59,130,246,0.15)' : 'var(--surface)', color: showWaitlist ? '#3b82f6' : 'var(--muted)', border: showWaitlist ? '1px solid rgba(59,130,246,0.45)' : '1px solid var(--border)', transition: 'all 0.15s' }}>Waitlist</button>
-              <button onClick={() => { setShowClinicOpenings(o => !o); setShowWaitlist(false) }} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', padding: '0.45rem 0.9rem', borderRadius: '8px', fontSize: '0.8rem', fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: showClinicOpenings ? 'rgba(251,191,36,0.15)' : 'var(--surface)', color: showClinicOpenings ? '#eab308' : 'var(--muted)', border: showClinicOpenings ? '1px solid rgba(251,191,36,0.45)' : '1px solid var(--border)', transition: 'all 0.15s' }}>Clinic Openings</button>
+              <button onClick={() => { setShowClinicOpenings(o => !o); setAddingRole(null); setEditingEntryId(null) }} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', padding: '0.45rem 0.9rem', borderRadius: '8px', fontSize: '0.8rem', fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: showClinicOpenings ? 'rgba(251,191,36,0.15)' : 'var(--surface)', color: showClinicOpenings ? '#eab308' : 'var(--muted)', border: showClinicOpenings ? '1px solid rgba(251,191,36,0.45)' : '1px solid var(--border)', transition: 'all 0.15s' }}>Clinic Openings</button>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginLeft: 'auto' }}>
                 <label style={{ ...labelStyle, margin: 0, whiteSpace: 'nowrap' }}>View date:</label>
                 <input type="date" value={scheduleDate} onChange={e => { const val = e.target.value; setScheduleDate(val); if (val) { loadDateCoverShifts(val); const d = new Date(val + 'T12:00:00'); const dayName = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'][d.getDay()]; if (dayName !== 'sunday' && dayName !== 'saturday') setScheduleDay(dayName) } else { setDateCoverShifts([]) } }} style={{ ...inputStyle, width: 'auto', padding: '0.4rem 0.75rem', fontSize: '0.85rem' }} />
               </div>
             </div>
-            {showWaitlist && <div style={{ marginBottom: '1.25rem' }}><Waitlist supabase={supabase} profile={profile} /></div>}
             {showClinicOpenings && <div style={{ marginBottom: '1.25rem' }}><ClinicOpenings onClose={() => setShowClinicOpenings(false)} /></div>}
-            {!showClinicOpenings && !showWaitlist && (
+            {!showClinicOpenings && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                 {ROLES.filter(role => role !== 'Provider' && role !== 'Director').map(role => {
                   const entries = getEntries(scheduleDay, scheduleShift, role)
@@ -2309,9 +2600,9 @@ export default function AdminPage() {
                     <div key={role} style={{ ...card, padding: '1rem 1.25rem' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: entries.length > 0 || isOpen ? '0.75rem' : 0 }}>
                         <span style={{ fontWeight: 600, fontSize: '0.9rem' }}>{role}{getRoleCapacity(scheduleDay, scheduleShift, role) ? ` — ${getRoleCapacity(scheduleDay, scheduleShift, role)}` : ''}</span>
-                        <button onClick={() => { setAddingRole(isOpen ? null : role); setAddVolId('') }} style={{ padding: '0.3rem 0.75rem', borderRadius: '6px', fontSize: '0.8rem', fontWeight: 500, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: isOpen ? 'var(--surface)' : 'rgba(2,65,107,0.12)', color: isOpen ? 'var(--muted)' : 'var(--accent)', border: `1px solid ${isOpen ? 'var(--border)' : 'var(--accent)'}` }}>{isOpen ? 'Cancel' : '+ Assign'}</button>
+                        <button onClick={() => { if (isOpen) cancelEntryForm(); else { setEditingEntryId(null); resetEntryFormFields(); setAddingRole(role) } }} style={{ padding: '0.3rem 0.75rem', borderRadius: '6px', fontSize: '0.8rem', fontWeight: 500, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', background: isOpen ? 'var(--surface)' : 'rgba(2,65,107,0.12)', color: isOpen ? 'var(--muted)' : 'var(--accent)', border: `1px solid ${isOpen ? 'var(--border)' : 'var(--accent)'}` }}>{isOpen ? 'Cancel' : '+ Assign'}</button>
                       </div>
-                      {entries.length > 0 && (
+                       {entries.length > 0 && (
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginBottom: isOpen ? '0.75rem' : 0 }}>
                           {entries.map(entry => {
                             const approvedCallout = callouts.find(c => c.volunteer_id === entry.volunteer_id && c.callout_date === scheduleDate && c.shift_time === scheduleShift && c.status === 'approved')
@@ -2319,12 +2610,14 @@ export default function AdminPage() {
                             const coverName = coverShift ? coverShift.profiles?.full_name : null
                             return (
                               <div key={entry.id} style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.3rem 0.6rem 0.3rem 0.75rem', borderRadius: '100px', fontSize: '0.85rem', background: approvedCallout ? 'rgba(96,165,250,0.08)' : 'rgba(2,65,107,0.08)', border: `1px solid ${approvedCallout ? 'rgba(96,165,250,0.4)' : 'rgba(2,65,107,0.35)'}`, color: approvedCallout ? 'var(--warn)' : 'var(--text)' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.3rem 0.6rem 0.3rem 0.75rem', borderRadius: '100px', fontSize: '0.85rem', background: approvedCallout ? 'rgba(96,165,250,0.08)' : 'rgba(2,65,107,0.08)', border: `1px solid ${editingEntryId === entry.id ? 'var(--accent)' : approvedCallout ? 'rgba(96,165,250,0.4)' : 'rgba(2,65,107,0.35)'}`, boxShadow: editingEntryId === entry.id ? '0 0 0 2px rgba(2,65,107,0.25)' : 'none', color: approvedCallout ? 'var(--warn)' : 'var(--text)' }}>
                                   {approvedCallout && <span style={{ fontSize: '0.7rem' }}>out</span>}
-                                  <span style={{ textDecoration: approvedCallout ? 'line-through' : 'none', opacity: approvedCallout ? 0.6 : 1 }}>{entry.profiles?.full_name}</span>
+                                    <span role="button" tabIndex={0} title="Click to edit" onClick={() => startEditEntry(entry)} onKeyDown={e => { if (e.key === 'Enter') startEditEntry(entry) }} style={{ textDecoration: approvedCallout ? 'line-through' : 'none', opacity: approvedCallout ? 0.6 : 1, cursor: 'pointer' }}>{entry.profiles?.full_name}</span>
+                                    {entry.being_trained_by && <><span>Trained by</span>{volunteers.find(v => v.id == entry.being_trained_by)?.full_name}</>}
                                   {entry.notes && <span style={{ fontSize: '0.65rem', color: 'var(--muted)', fontStyle: 'italic' }}>({entry.notes})</span>}
                                   {(entry.start_date || entry.end_date) && <span style={{ fontSize: '0.65rem', color: 'var(--muted)', fontStyle: 'italic' }}>({entry.start_date ?? '...'} → {entry.end_date ?? '...'})</span>}
-                                  {entry.week_pattern && entry.week_pattern !== 'every' && <span style={{ ...biweeklyBadge, fontSize: '0.65rem', borderRadius: '4px', padding: '0.1rem 0.35rem' }}>{entry.week_pattern === 'odd' ? '1st&3rd' : '2nd&4th'}</span>}
+                              {entry.week_pattern && entry.week_pattern !== 'every' && <span style={{ ...biweeklyBadge, fontSize: '0.65rem', borderRadius: '4px', padding: '0.1rem 0.35rem' }}>{entry.week_pattern === 'odd' ? '1st&3rd' : '2nd&4th'}</span>}
+                                 {}
                                   <button onClick={() => handleRemoveEntry(entry.id)} style={{ background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: '0.75rem', padding: '0 2px' }}>✕</button>
                                 </div>
                                 {coverName && <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', padding: '0.25rem 0.6rem 0.25rem 0.75rem', borderRadius: '100px', fontSize: '0.82rem', background: 'rgba(96,165,250,0.1)', border: '1px solid rgba(96,165,250,0.35)', color: '#60a5fa', marginLeft: '0.5rem' }}><span style={{ fontSize: '0.7rem' }}>cover</span><span>{coverName}</span></div>}
@@ -2335,7 +2628,21 @@ export default function AdminPage() {
                       )}
                       {isOpen && (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                          <select value={addVolId} onChange={e => setAddVolId(e.target.value)} style={inputStyle}><option value="">— Select volunteer —</option>{userList.map(v => <option key={v.id} value={v.id}>{v.full_name}</option>)}</select>
+                          {editingEntryId && <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--accent)' }}>Editing schedule entry — {scheduleDay.charAt(0).toUpperCase() + scheduleDay.slice(1)} {scheduleShift}</div>}
+                              <select value={addVolId} onChange={e => setAddVolId(e.target.value)} style={inputStyle}><option value="">— Select volunteer —</option>{userList.map(v => <option key={v.id} value={v.id}>{v.full_name} {(volunteerRoleQualifications[v.id]) && volunteerRoleQualifications[v.id][role] == 'Trainee' && (<>(Trainee)</>)}</option>)}</select>
+                              {(() => {
+                                  const role_trainers = userList.filter((user) => {
+                                      const usrobj = volunteerRoleQualifications[user.id]
+                                      return user.id != addVolId && usrobj && usrobj[role] == 'Trainer'
+                                  })
+                                  const is_trainee = (volunteerRoleQualifications[addVolId]) && volunteerRoleQualifications[addVolId][role] == 'Trainee'
+                                  return is_trainee && (<>
+                                                        {/*addVolId && (<span>{profiles.find(p => p.id == addVolId).full_name ?? 'This volunteer'} is in training for {role}</span>)*/}
+                                                        <select value={addTrainerVolId} onChange={e => setTrainerVolId(e.target.value)} style={inputStyle}>
+                                                        <option value="">— Select trainer —</option>
+                                                        {role_trainers.map(t => (<option key={t.id} value={t.id}>{t.full_name}</option>))}
+                                                        </select></>)
+                              })()}
                           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                             {[{ value: 'every', label: 'Every week' }, { value: 'odd', label: '1st & 3rd' }, { value: 'even', label: '2nd & 4th' }].map(opt => (<button key={opt.value} type="button" onClick={() => setAddWeekPattern(opt.value)} style={{ ...pillBtn(addWeekPattern === opt.value, false), fontSize: '0.78rem', padding: '0.3rem 0.75rem' }}>{opt.label}</button>))}
                           </div>
@@ -2343,10 +2650,10 @@ export default function AdminPage() {
                             <div><label style={labelStyle}>Start date <span style={{ textTransform: 'none', color: 'var(--muted)', fontSize: '0.72rem' }}>(optional)</span></label><input type="date" value={addStartDate} onChange={e => setAddStartDate(e.target.value)} style={{ ...inputStyle, fontSize: '0.85rem', padding: '0.5rem 0.75rem' }} /></div>
                             <div><label style={labelStyle}>End date <span style={{ textTransform: 'none', color: 'var(--muted)', fontSize: '0.72rem' }}>(optional)</span></label><input type="date" value={addEndDate} onChange={e => setAddEndDate(e.target.value)} style={{ ...inputStyle, fontSize: '0.85rem', padding: '0.5rem 0.75rem' }} /></div>
                           </div>
-                          {profile?.default_role === 'Director' && (
+                          {isDirector && (
                             <div><label style={labelStyle}>Schedule note <span style={{ textTransform: 'none', color: 'var(--muted)', fontSize: '0.72rem' }}>(optional)</span></label><input type="text" value={addNotes} onChange={e => setAddNotes(e.target.value)} placeholder="e.g. arriving late" style={{ ...inputStyle, fontSize: '0.85rem', padding: '0.5rem 0.75rem' }} /></div>
                           )}
-                          <button onClick={handleAddEntry} disabled={!addVolId || addingEntry} style={{ padding: '0.75rem 1.25rem', background: 'var(--accent)', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif' }}>{addingEntry ? '...' : 'Assign'}</button>
+                          <button onClick={handleAddEntry} disabled={!addVolId || addingEntry} style={{ padding: '0.75rem 1.25rem', background: 'var(--accent)', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif' }}>{addingEntry ? '...' : (editingEntryId ? 'Save changes' : 'Assign')}</button>
                         </div>
                       )}
                     </div>
@@ -2357,9 +2664,18 @@ export default function AdminPage() {
           </div>
         )}
 
-      {tab === 'volunteerTraining' && (
-              <VolunteerTraining supabase={supabase} onSelectVolunteer={(v) => openVolunteer(v)} showEmptyPositions={true}/>
-      )}
+    {/* ── Training Creation  ──────────────────────────────────────────────────── */}
+    { tab === 'volunteerRoleTraining' && (
+        <RoleTrainings supabase={supabase} profile={profile} />
+    )}
+
+    {/* ── Positions Managment  ──────────────────────────────────────────────────── */}
+    {tab === 'volunteerPositions' && (
+        <VolunteerPositions supabase={supabase} onSelectVolunteer={(v) => openVolunteer(v)} showEmptyPositions={true}/>
+    )}
+
+        {/* ── WAITLIST TAB ──────────────────────────────────────────────────── */}
+        {tab === 'waitlist' && <Waitlist supabase={supabase} profile={profile} />}
 
         {/* ── VOLUNTEERS LIST ────────────────────────────────────────────────── */}
         {tab === 'volunteers' && !selectedVolunteer && (
@@ -2634,10 +2950,10 @@ export default function AdminPage() {
                   <div><label style={labelStyle}>Affiliation</label><select value={editForm.affiliation} onChange={e => setEditForm({...editForm, affiliation: e.target.value})} style={inputStyle}><option value="">— Select —</option><option value="missionary">Missionary</option><option value="intern">Intern</option><option value="student">Student</option><option value="volunteer">Volunteer</option><option value="provider">Clinical Care Volunteer</option></select></div>
                   <div><label style={labelStyle}>Credentials / Skills</label><input type="text" value={editForm.credentials} onChange={e => setEditForm({...editForm, credentials: e.target.value})} placeholder="e.g. EMT, Phlebotomy" style={inputStyle} /></div>
                   <div style={{ gridColumn: '1 / -1' }}><label style={labelStyle}>Languages</label><input value={editForm.languages} onChange={e => setEditForm({...editForm, languages: e.target.value})} placeholder="e.g. Spanish, French" style={inputStyle} /></div>
-                  {profile?.default_role === 'Director' && (
+                  {isDirector && (
                     <div><label style={labelStyle}>Role</label><select value={editForm.role} onChange={e => setEditForm({...editForm, role: e.target.value})} style={inputStyle}><option value="volunteer">Volunteer</option><option value="admin">Admin</option></select></div>
                   )}
-                  {!(profile?.default_role === 'Director') && (
+                  {!isDirector && (
                     <div>
                       <label style={labelStyle}>Role</label>
                       <p style={{ padding: '0.75rem 1rem', background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: '8px', color: 'var(--muted)', fontSize: '0.95rem' }}>{editForm.role}</p>
@@ -2832,12 +3148,26 @@ export default function AdminPage() {
         {tab === 'callouts' && (() => {
           const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Denver' })
           const pendingCallouts  = callouts.filter(c => (!c.status || c.status === 'pending') && c.callout_date >= todayStr)
+            const pendingClinicRequests = coverRequests
+                .filter(request =>
+                    request.callout_id === null &&
+                    request.status === 'pending' &&
+                    request.shift_date &&
+                    request.shift_date >= todayStr
+                )
+                .sort((a, b) =>
+                    a.shift_date.localeCompare(b.shift_date) ||
+                    SHIFTS.indexOf(a.shift_time) - SHIFTS.indexOf(b.shift_time) ||
+                    (a.role || '').localeCompare(b.role || '')
+                )
+
           const approvedCallouts = [...callouts.filter(c => c.status === 'approved' && !c.covered_by && c.callout_date >= todayStr)]
             .sort((a, b) => {
               const aPending = coverRequests.filter(r => r.callout_id === a.id && r.status === 'pending').length
               const bPending = coverRequests.filter(r => r.callout_id === b.id && r.status === 'pending').length
               return bPending - aPending
             })
+
           const sortedPendingCallouts = [...pendingCallouts].sort((a, b) => {
             const aHasCover = coverRequests.some(r => r.callout_id === a.id && r.status === 'pending') ? 0 : 1
             const bHasCover = coverRequests.some(r => r.callout_id === b.id && r.status === 'pending') ? 0 : 1
@@ -2894,6 +3224,113 @@ export default function AdminPage() {
                       </div>
                 )}
               </div>
+                <div style={card}>
+                    <h2 style={{
+                        fontWeight: 600,
+                        marginBottom: '1.25rem',
+                    }}>
+                        Clinic Opening Requests
+                    </h2>
+
+                    {pendingClinicRequests.length === 0 ? (
+                        <p style={{
+                            color: 'var(--muted)',
+                            fontSize: '0.9rem',
+                        }}>
+                            No pending Clinic Opening requests.
+                        </p>
+                    ) : (
+                        <div style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '0.75rem',
+                        }}>
+                            {pendingClinicRequests.map(request => {
+                                const volunteerName =
+                                    request.profiles?.full_name ||
+                                    volunteers.find(v => v.id === request.volunteer_id)?.full_name ||
+                                    'Unknown volunteer'
+
+                                return (
+                                    <div
+                                        key={request.id}
+                                        style={{
+                                            display: 'flex',
+                                            justifyContent: 'space-between',
+                                            alignItems: 'center',
+                                            gap: '0.75rem',
+                                            flexWrap: 'wrap',
+                                            padding: '0.75rem 1rem',
+                                            background: 'rgba(2,65,107,0.05)',
+                                            border: '1px solid rgba(2,65,107,0.35)',
+                                            borderRadius: '8px',
+                                        }}
+                                    >
+                                        <div>
+                                            <p style={{
+                                                fontWeight: 600,
+                                                fontSize: '0.9rem',
+                                            }}>
+                                                {volunteerName}
+                                            </p>
+
+                                            <p style={{
+                                                color: 'var(--muted)',
+                                                fontSize: '0.8rem',
+                                                marginTop: '0.2rem',
+                                            }}>
+                                                {request.shift_date}
+                                                {' · '}
+                                                {request.shift_time}
+                                                {' · '}
+                                                {request.role}
+                                            </p>
+                                        </div>
+
+                                        <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                                            <button
+                                                onClick={() => approveCover(request)}
+                                                disabled={approvingCoverId === request.id}
+                                                style={{
+                                                    padding: '0.3rem 0.8rem',
+                                                    background: 'rgba(2,65,107,0.12)',
+                                                    color: 'var(--accent)',
+                                                    border: '1px solid rgba(2,65,107,0.35)',
+                                                    borderRadius: '6px',
+                                                    fontSize: '0.8rem',
+                                                    fontWeight: 600,
+                                                    fontFamily: 'DM Sans, sans-serif',
+                                                    cursor: approvingCoverId === request.id ? 'not-allowed' : 'pointer',
+                                                }}
+                                            >
+                                                {approvingCoverId === request.id ? 'Assigning…' : '✓ Assign'}
+                                            </button>
+
+                                            <button
+                                                onClick={() => denyCover(request.id)}
+                                                disabled={approvingCoverId === request.id}
+                                                style={{
+                                                    padding: '0.3rem 0.8rem',
+                                                    background: 'rgba(239,68,68,0.08)',
+                                                    color: '#ef4444',
+                                                    border: '1px solid rgba(239,68,68,0.25)',
+                                                    borderRadius: '6px',
+                                                    fontSize: '0.8rem',
+                                                    fontWeight: 600,
+                                                    fontFamily: 'DM Sans, sans-serif',
+                                                    cursor: approvingCoverId === request.id ? 'not-allowed' : 'pointer',
+                                                }}
+                                            >
+                                                ✕ Deny
+                                            </button>
+                                        </div>
+                                    </div>
+                                )
+                            })}
+                        </div>
+                    )}
+                </div>
+
               {approvedCallouts.length > 0 && (
                 <div style={card}>
                   <button onClick={() => setOpenShiftsOpen(o => !o)} style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'none', border: 'none', cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', padding: 0, marginBottom: openShiftsOpen ? '1.25rem' : 0 }}>
@@ -3091,22 +3528,15 @@ export default function AdminPage() {
         {tab === 'providers' && <Providers supabase={supabase} />}
         {tab === 'data'      && <DataDashboard supabase={supabase} />}
         {tab === 'training'  && <WeeklyTraining supabase={supabase} profile={profile} />}
+        {tab === 'newsletter' && canSeeNewsletter && <Newsletter supabase={supabase} profile={profile} />}
         {tab === 'languages' && canSeeLanguageCoverage && (
           <LanguageCoverage volunteers={volunteers} schedule={schedule} />
         )}
         {/*
         {tab === 'lunch'     && <LunchScheduler supabase={supabase} profile={profile} />}
         */}
-        {tab === 'tasks' && (
-          <AdminTasks
-            currentUserId={profile.id}
-            volunteers={volunteers}
-            onVolunteerTeamUpdate={(volId, newTeam) =>
-              setVolunteers(prev =>
-                prev.map(v => v.id === volId ? { ...v, team: newTeam } : v)
-              )
-            }
-          />
+        {tab === 'tasks' && hasTasksTab && (
+          <AdminTasks currentUserId={profile.id} />
         )}
 
         {/* Mobile sidebar — holds the tabs (as pills would show on desktop), plus
