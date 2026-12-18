@@ -137,7 +137,11 @@ export default function Live({ schedule, callouts, activeShifts, volunteers, onO
                   onMouseEnter={e => e.currentTarget.style.borderColor = 'var(--accent)'}
                   onMouseLeave={e => e.currentTarget.style.borderColor = 'rgba(239,68,68,0.2)'}
                 >
-                  <span style={{ fontWeight: 500, fontSize: '0.9rem' }}>{v.full_name}</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    <span style={{ fontWeight: 500, fontSize: '0.9rem' }}>{v.full_name}</span>
+                    {v.notes && <span style={{ fontSize: '0.78rem', color: '#60a5fa', fontStyle: 'italic' }}>({v.notes})</span>}
+                  </div>
+                  <div>
                   {(() => {
                     if(!v.is_training) return;
                     const trainer_name = volunteers.find(vol => vol.id == v.trainer_id).full_name;
@@ -145,8 +149,10 @@ export default function Live({ schedule, callouts, activeShifts, volunteers, onO
                             ({trainer_name?(<>Training by {volunteers.find(vol => vol.id == v.trainer_id).full_name}</>):(<>Training</>)})
                             </span>)
                   })()}
-                  {v.notes && <span style={{ fontSize: '0.78rem', color: '#60a5fa', fontStyle: 'italic' }}>({v.notes})</span>}
-                  <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>{v.role}</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                    <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>{v.role}</span>
+                  </div>
                 </div>
               ))}
             </div>
@@ -161,46 +167,49 @@ export default function Live({ schedule, callouts, activeShifts, volunteers, onO
           <p style={{ color: 'var(--muted)', fontSize: '0.9rem' }}>No one is currently clocked in.</p>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-            {activeShifts.map(s => (
-              <div
-                key={s.id}
-                onClick={() => { const id = s.volunteer_id ?? s.profiles?.id; const full = volunteers.find(v => v.id === id); if (full) onOpenVolunteer(full) }}
-                style={{
-                  display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-                  padding: '0.75rem 1rem',
-                  background: 'rgba(2,65,107,0.05)', borderRadius: '8px',
-                  border: '1px solid var(--accent)', cursor: 'pointer',
-                }}
-                onMouseEnter={e => e.currentTarget.style.opacity = '0.85'}
-                onMouseLeave={e => e.currentTarget.style.opacity = '1'}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                <div style={{ width: '8px', height: '8px', borderRadius: '50%', background: 'var(--accent)', boxShadow: '0 0 6px var(--accent)' }} />
-                <span style={{ fontWeight: 500 }}>{s.profiles?.full_name}</span>
+            {activeShifts.map(s => {
+              const id = s.volunteer_id ?? s.profiles?.id
+              const full = volunteers.find(v => v.id === id)
+              const scheduleEntry = schedule.find(schedShift => (schedShift.volunteer_id == id && schedShift.role == s.role && !!schedShift.being_trained_by))
+              const trainer_name = volunteers.find(vol => vol.id == scheduleEntry.being_trained_by).full_name;
+              return (
+                <div
+                  key={s.id}
+                  onClick={() => { if (full) onOpenVolunteer(full) }}
+                  style={{
+                    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                    padding: '0.75rem 1rem',
+                    background: 'rgba(2,65,107,0.05)', borderRadius: '8px',
+                    border: '1px solid var(--accent)', cursor: 'pointer',
+                  }}
+                  onMouseEnter={e => e.currentTarget.style.opacity = '0.85'}
+                  onMouseLeave={e => e.currentTarget.style.opacity = '1'}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                    <div style={{ width: '8px', height: '8px', borderRadius: '50%', background: 'var(--accent)', boxShadow: '0 0 6px var(--accent)' }} />
+                    <span style={{ fontWeight: 500 }}>{s.profiles?.full_name}</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                    <span style={{ fontWeight: 500 }}>{trainer_name?(<>Training by {trainer_name}</>):(<>Training shift</>)}</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                    <span style={{ color: 'var(--muted)', fontSize: '0.85rem' }}>{full?.role || s.role || ''}{(full?.role || s.role) ? ' · ' : ''}Since {formatMountain(s.clock_in)}</span>
+                  </div>
                 </div>
-                {(() => {
-                  const scheduleEntry = schedule.find(schedShift => (schedShift.volunteer_id == s.volunteer_id && schedShift.role == s.role && !!schedShift.being_trained_by))
-                  if(!scheduleEntry) return (<></>);
-                  const trainer_name = volunteers.find(vol => vol.id == scheduleEntry.being_trained_by).full_name;
-                  return (<span style={{ fontSize: '0.78rem', color: 'var(--accent)', marginLeft: '0.5rem' }}>
-                          ({trainer_name?(<>Training by {trainer_name}</>):(<>Training</>)})
-                          </span>)
-                })()}
-                <span style={{ color: 'var(--muted)', fontSize: '0.85rem' }}>Since {formatMountain(s.clock_in)}</span>
-              </div>
-            ))}
+              )
+            })}
           </div>
         )}
       </div>
 
-      {/* ── Today's call-outs ────────────────────────────────────────────── */}
+      {/* ── Today's substitution requests ──────────────────────────────────── */}
       {(() => {
         const todaysCallouts = callouts.filter(c => c.callout_date === todayMtn && c.status !== 'denied')
         if (todaysCallouts.length === 0) return null
         return (
           <div style={card}>
             <h2 style={{ fontWeight: 600, marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              <span>Today's Call-Outs</span>
+              <span>Today's Substitution Requests</span>
               <span style={{ padding: '0.15rem 0.55rem', background: 'rgba(96,165,250,0.12)', color: '#60a5fa', borderRadius: '100px', fontSize: '0.8rem', fontWeight: 600, border: '1px solid rgba(96,165,250,0.3)' }}>
                 {todaysCallouts.length}
               </span>

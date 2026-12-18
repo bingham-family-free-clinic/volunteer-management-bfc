@@ -243,7 +243,7 @@ export default function Waitlist({ supabase, profile, onAssigned }) {
 
   async function loadAllVolunteers() {
     const { data } = await supabase
-      .from('profiles').select('id, full_name, email, status').eq('role', 'volunteer').order('full_name')
+      .from('profiles').select('id, full_name, email, status').in('role', ['volunteer', 'admin']).order('full_name')
     setAllVolunteers(data || [])
   }
 
@@ -559,13 +559,13 @@ export default function Waitlist({ supabase, profile, onAssigned }) {
 
           <div style={{ marginBottom: '1.25rem' }}>
             <h3 style={{ fontWeight: 700, fontSize: '1.05rem', marginBottom: '0.25rem' }}>Edit Waitlist Entry</h3>
-            <p style={{ fontSize: '0.85rem', color: 'var(--muted)' }}>Editing <strong style={{ color: 'var(--text)' }}>{editModal.profiles?.full_name}</strong>'s role preferences.</p>
+            <p style={{ fontSize: '0.85rem', color: 'var(--muted)' }}>Editing <strong style={{ color: 'var(--text)' }}>{editModal.profiles?.full_name}</strong>'s trained roles.</p>
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', marginBottom: '1.25rem' }}>
 
             <div style={{ padding: '1rem 1.25rem', borderRadius: '10px', background: 'var(--bg)', border: `1px solid ${C.blue}22` }}>
-              <p style={{ ...labelStyle, marginBottom: '0.75rem' }}>Trained Roles <span style={{ textTransform: 'none', fontWeight: 400, color: 'var(--muted)' }}>(leave blank for any role)</span></p>
+              <p style={{ ...labelStyle, marginBottom: '0.75rem' }}>Trained Roles</p>
               <RolePicker selected={editRoles} onChange={setEditRoles} />
             </div>
 
@@ -627,7 +627,7 @@ export default function Waitlist({ supabase, profile, onAssigned }) {
       {showManualAdd && (
         <div style={{ ...card, borderColor: C.blue + '55', background: C.blue + '04' }}>
           <p style={{ fontWeight: 600, fontSize: '0.95rem', marginBottom: '0.4rem' }}>Add Volunteer to Waitlist</p>
-          <p style={{ fontSize: '0.82rem', color: 'var(--muted)', marginBottom: '1rem' }}>Only active volunteers with existing profiles can be added here.</p>
+          <p style={{ fontSize: '0.82rem', color: 'var(--muted)', marginBottom: '1rem' }}>Active volunteers and admins with existing profiles can be added here.</p>
           <form onSubmit={handleManualAdd} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             <div>
               <label style={labelStyle}>Volunteer <span style={{ color: C.red }}>*</span></label>
@@ -635,7 +635,7 @@ export default function Waitlist({ supabase, profile, onAssigned }) {
                 <option value="">— Select a volunteer —</option>
                 {notOnWaitlist.map(v => <option key={v.id} value={v.id}>{v.full_name}{v.email ? ` — ${v.email}` : ''}</option>)}
               </select>
-              {notOnWaitlist.length === 0 && <p style={{ fontSize: '0.78rem', color: 'var(--muted)', marginTop: '0.4rem', fontStyle: 'italic' }}>All active volunteers are already on the waitlist.</p>}
+              {notOnWaitlist.length === 0 && <p style={{ fontSize: '0.78rem', color: 'var(--muted)', marginTop: '0.4rem', fontStyle: 'italic' }}>All active volunteers and admins are already on the waitlist.</p>}
             </div>
 
             <div style={{ padding: '1rem 1.25rem', borderRadius: '10px', background: 'var(--bg)', border: `1px solid ${C.blue}22` }}>

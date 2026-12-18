@@ -9,7 +9,7 @@ create table public.person_role_qualifications (
   constraint person_role_qualifications_person_id_fkey foreign KEY (person_id) references profiles (id) on update CASCADE on delete CASCADE
 ) TABLESPACE pg_default;
 
--- Training provisions now have a coulmn for connecting a trainee's schedule to who is training them (for that particular shift).
+-- Training provisions now have a coulmn for connecting a trainee's schedule of who is training them (for that particular shift).
 alter table public.schedule
 add coulmn being_trained_by uuid;
 

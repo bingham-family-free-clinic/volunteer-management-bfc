@@ -144,7 +144,7 @@ function OfficeManagerSchedule({ schedule = [], callouts = [] }) {
                     const out = date && callouts.find(c => c.volunteer_id === entry.volunteer_id && c.callout_date === date && c.shift_time === shift && c.status === 'approved')
                     return (
                       <div key={entry.id} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.3rem 0.75rem', borderRadius: '100px', fontSize: '0.85rem', background: out ? 'rgba(96,165,250,0.08)' : 'rgba(2,65,107,0.08)', border: `1px solid ${out ? 'rgba(96,165,250,0.4)' : 'rgba(2,65,107,0.35)'}`, color: out ? 'var(--warn)' : 'var(--text)' }}>
-                        {out && <span style={{ fontSize: '0.7rem' }}>out</span>}
+                        {out && <span style={{ fontSize: '0.7rem' }}>Substitution request</span>}
                         <span style={{ textDecoration: out ? 'line-through' : 'none', opacity: out ? 0.6 : 1 }}>{entry.profiles?.full_name}</span>
                         {entry.notes && <span style={{ fontSize: '0.65rem', color: 'var(--muted)', fontStyle: 'italic' }}>({entry.notes})</span>}
                         {(entry.start_date || entry.end_date) && <span style={{ fontSize: '0.65rem', color: 'var(--muted)', fontStyle: 'italic' }}>({entry.start_date ?? '...'} → {entry.end_date ?? '...'})</span>}

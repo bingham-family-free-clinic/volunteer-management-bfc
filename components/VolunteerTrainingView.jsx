@@ -58,7 +58,7 @@ export default function VolunteerTrainingView({ profileRoles = [], role = false}
             .maybeSingle()
       if (cancelled) return
       if (err) {
-        setError('Could not load training for this role.')
+        setError('Could not load notes for this role.')
         setLoading(false)
         return
       }
@@ -79,7 +79,7 @@ export default function VolunteerTrainingView({ profileRoles = [], role = false}
 
   const selectUi = (        <div>
                               <select
-                                aria-label="Select which role to view the training for"
+                                  aria-label="Select which role to view the notes for"
                                 value={selectedRole}
                                 placeholder="Select a role..."
                                 onChange={e => setSelectedRole(e.target.value)}
@@ -126,7 +126,7 @@ export default function VolunteerTrainingView({ profileRoles = [], role = false}
         {selectUi}
         {preambleUi}
         <div style={{ ...S.card, textAlign: 'center', color: 'var(--muted)', fontSize: '0.9rem' }}>
-          No training has been set for this role yet.
+          No notes have been set for this role yet.
         </div>
       </div>
     )
@@ -144,7 +144,7 @@ export default function VolunteerTrainingView({ profileRoles = [], role = false}
           {selectedRole} Training
         </h2>
         <p style={{ color: 'var(--muted)', fontSize: '0.85rem' }}>
-          {isMyRole ? `This is your training for ${selectedRole}.` : `Training materials for ${selectedRole} volunteers.`}
+          {isMyRole ? `Supplementary notes for ${selectedRole}.` : `Supplementary notes for ${selectedRole} volunteers.`}
         </p>
       </div>
 

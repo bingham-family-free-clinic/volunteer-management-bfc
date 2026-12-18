@@ -574,7 +574,7 @@ export default function ProviderPage() {
                           {!isConfirming ? (
                             <button
                               onClick={() => setConfirmCalloutId(s.id)}
-                              title="Call out of this shift"
+                              title="Submit a substitution request for this shift"
                               style={{ width: '28px', height: '28px', borderRadius: '50%', background: 'transparent', border: '1px solid var(--border)', color: 'var(--muted)', cursor: 'pointer', fontSize: '0.85rem', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, transition: 'border-color 0.15s, color 0.15s' }}
                               onMouseEnter={e => { e.currentTarget.style.borderColor = '#ef4444'; e.currentTarget.style.color = '#ef4444' }}
                               onMouseLeave={e => { e.currentTarget.style.borderColor = 'var(--border)'; e.currentTarget.style.color = 'var(--muted)' }}
@@ -591,7 +591,7 @@ export default function ProviderPage() {
                         {isConfirming && (
                           <div style={{ padding: '0.75rem 1rem', borderTop: '1px solid rgba(239,68,68,0.2)', background: 'rgba(239,68,68,0.04)' }}>
                             <p style={{ fontSize: '0.82rem', color: '#ef4444', fontWeight: 600, marginBottom: '0.5rem' }}>
-                              Call out of {formatShiftDate(s.shift_date)} {s.shift_time}?
+                              Submit a substitution request for {formatShiftDate(s.shift_date)} {s.shift_time}?
                               {isRecurring && <span style={{ fontWeight: 400, marginLeft: '0.4rem', color: 'var(--muted)' }}>(this instance only)</span>}
                             </p>
                             <div style={{ display: 'flex', gap: '0.5rem' }}>
@@ -599,7 +599,7 @@ export default function ProviderPage() {
                                 onClick={() => handleCallOut(s)}
                                 disabled={isCallingOut}
                                 style={{ flex: 1, padding: '0.55rem', background: '#ef4444', color: '#fff', border: 'none', borderRadius: '7px', fontWeight: 600, cursor: isCallingOut ? 'not-allowed' : 'pointer', fontFamily: 'DM Sans, sans-serif', fontSize: '0.85rem' }}
-                              >{isCallingOut ? 'Submitting…' : 'Yes, call out'}</button>
+                              >{isCallingOut ? 'Submitting…' : 'Submit request'}</button>
                               <button
                                 onClick={() => { setConfirmCalloutId(null); setCalloutReasonMap(prev => { const n = { ...prev }; delete n[s.id]; return n }) }}
                                 style={{ padding: '0.55rem 1rem', background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)', borderRadius: '7px', fontWeight: 500, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif', fontSize: '0.85rem' }}

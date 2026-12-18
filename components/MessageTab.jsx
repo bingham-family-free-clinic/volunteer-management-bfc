@@ -1051,6 +1051,10 @@ export function MessageTab({
   // Bottom offset for the mobile recipients sheet (e.g. above the volunteer
   // BottomNav). Accepts any CSS length; 0 keeps the sheet flush to the bottom.
   sheetBottomOffset = 0,
+  // Inbox filter the tab opens with ('all' | 'unread' | 'direct' | 'role' |
+  // 'everyone' | 'hr'). The volunteer home page passes 'direct' when the
+  // Direct Messages card is tapped. Only read on mount.
+  initialFilter = 'all',
 }) {
   // ── Local state ────────────────────────────────────────────────────────────
   const [rawMessages, setMessages]            = useState([])
@@ -1060,7 +1064,7 @@ export function MessageTab({
   const [readMessageIds, setReadMessageIds]   = useState(new Set())
   const [allUsers, setAllUsers]               = useState(allUsersProp)
   const [lightboxUrl, setLightboxUrl]         = useState(null)
-  const [inboxFilter, setInboxFilter] = useState('all')
+  const [inboxFilter, setInboxFilter] = useState(initialFilter)
   // Thread ids that were unread when the Unread filter was applied. Reading a
   // thread while the filter is active must not make it vanish mid-view, so the
   // filter unions this frozen set with whatever is still currently unread.
@@ -1916,6 +1920,14 @@ export function MessageTab({
     return () => clearTimeout(t)
   }, [inboxSearchQuery, searchedInboxThreads.length, hasMoreMsgs, loadingMoreMsgs, msgCursor])
 
+  // Normalise the sheet offset into a CSS length. Callers that omit it (e.g.
+  // the admin page, which has no bottom nav) would otherwise produce
+  // `calc(95vh - (0))`, which is invalid CSS and makes the sheet grow to the
+  // full height of the recipient list.
+  const sheetOffsetCss = typeof sheetBottomOffset === 'number'
+    ? `${sheetBottomOffset}px`
+    : (sheetBottomOffset || '0px')
+
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
@@ -2410,7 +2422,7 @@ export function MessageTab({
                       </div>
                       {comboOpen && (
                         <div onClick={() => { setComboOpen(false); setComboQuery('') }} style={{ position: 'fixed', inset: 0, bottom: sheetBottomOffset, background: 'rgba(0,0,0,0.5)', zIndex: 200, display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' }}>
-                          <div onClick={e => e.stopPropagation()} style={{ background: 'var(--surface)', borderRadius: '16px 16px 0 0', display: 'flex', flexDirection: 'column', height: `min(560px, calc(95vh - (${sheetBottomOffset || 0})))`, maxHeight: `calc(95vh - (${sheetBottomOffset || 0}))`, width: '100%' }}>
+                          <div onClick={e => e.stopPropagation()} style={{ background: 'var(--surface)', borderRadius: '16px 16px 0 0', display: 'flex', flexDirection: 'column', height: `min(560px, calc(95vh - (${sheetOffsetCss})))`, maxHeight: `calc(95vh - (${sheetOffsetCss}))`, width: '100%' }}>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '1rem 1.25rem 0.75rem', borderBottom: '1px solid var(--border)' }}>
                               <span style={{ fontWeight: 600, fontSize: '0.95rem' }}>Select recipients</span>
                               <button type="button" onClick={() => { setComboOpen(false); setComboQuery('') }} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--muted)', fontSize: '1.2rem' }}>✕</button>
